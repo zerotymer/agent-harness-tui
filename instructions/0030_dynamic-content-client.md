@@ -57,8 +57,20 @@
 - 연결 불가 시 기존 스텁 무변경, 디스크에 본문 없음
 - 참조 문서는 지침 블록에만 기록
 
+## 진행 기록 (2026-12-28)
+- 착수 시 영어판 `SPEC.md` 재확인: 한국어판과 차이 없음. 명세에 없는 응답 필드는 서비스 소스(`src/http/json.ts`, `rest.ts`, `app.ts`, v0.1.0)로 확인했다
+  - 목록 항목에는 `description`이 없다. 스킬의 `name`·`description`은 항목 메타데이터의 `attributes`에서 읽는다(스킬마다 요청 1회)
+  - 프로젝트 목록은 그 프로젝트의 토큰만 읽을 수 있다(토큰 없으면 항상 404). 잘못된 토큰과 없는 프로젝트는 구분되지 않아 "인증 실패" 하나로 표시한다
+- 구현: `src/service.ts`(클라이언트·스텁), `contract.ts`(`[service]`·`dynamic_skills`·`dynamic_references`, 있을 때만 기록), `local.ts`(`[service] token`, 두 토큰 함께 보존), `init.ts`(이번 세션에 고른 스텁만 계획·배치 기록, 추적 안 함 스텁 `.gitignore`), `guidance.ts`(콘텐츠 서비스 절, 동적 스킬 이름은 적지 않음), `tui.ts`(스킬 단계 [동적 콘텐츠] 화면), `catalog.ts`(`service.project` UUID)
+- 테스트: 169개 통과(새 11개, 대체 서비스 `src/fake-service.test.ts`). lint 통과
+- 실제 서비스 확인: harness-contents v0.1.0을 로컬 Docker(127.0.0.1)로 띄워 프로젝트·토큰·스킬 2개·참조 문서 1개를 넣고 TUI를 끝까지 실행했다. 토큰 없음·틀린 토큰·맞는 토큰 상태, 스텁·`harness.toml`·`.gitignore` 내용, 본문·토큰 유출 없음, 스텁 안내대로 읽으면 실제 본문이 나오는 것을 확인했다. 컨테이너와 이미지는 지웠다
+
+## 남은 확인 사항
+- 추적 안 함 동적 스킬도 `id`(이름)는 추적 파일 `harness.toml`에 남는다(상태 규약대로). 이름까지 숨겨야 하면 로컬 파일로 옮기는 별도 결정이 필요하다. 현재는 설명·스텁만 Git에서 빠진다
+- 에이전트 MCP 설정 등록은 후속 지시서
+
 ## 완료 기준 (DoD)
-- [ ] 테스트 포함 (build·lint·test 통과)
-- [ ] 영/한 문서 동시 수정
-- [ ] 가드레일 준수 확인 (외부 계약 추측 없음, 셸 없음, 관리 블록만 수정)
+- [x] 테스트 포함 (build·lint·test 통과)
+- [x] 영/한 문서 동시 수정 (`STEP_2_SETUP_FLOW*`, `HARNESS_STATE_CONTRACT*`, `USAGE*`)
+- [x] 가드레일 준수 확인 (외부 계약은 명세·소스로 확인, 셸 없음, 관리 블록만 수정)
 - [ ] 브랜치에서 작업 후 PR 준비 (main 직접 push 금지)

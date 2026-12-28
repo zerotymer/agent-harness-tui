@@ -16,7 +16,9 @@ import {
   DEFAULT_TOKEN_ENV,
   defaultConfig,
   type HarnessConfig,
+  isEnvName,
   isSlug,
+  isUuid,
   type Placement,
 } from "./contract.js";
 import * as docs from "./docs.js";
@@ -37,6 +39,7 @@ import {
   validateLayout,
 } from "./paths.js";
 import { methods } from "./placement.js";
+import * as service from "./service.js";
 import { type CatalogEntry, LocalDir, type Package, slugify, WikiGateway } from "./sources.js";
 
 export type Step =
@@ -56,7 +59,9 @@ export type Step =
   /** `npx skills update -p` confirmation (instruction 0029). */
   | "update"
   /** Hook reference entries to add (instruction 0026). */
-  | "hooks";
+  | "hooks"
+  /** Content-service connection and dynamic skills/references (instruction 0030). */
+  | "dynamic";
 
 export const STEPS: [Step, string][] = [
   ["agents", "에이전트"],
@@ -90,7 +95,14 @@ const SK_ADD = 8;
 const SK_LIST = 9;
 const SK_CATALOGS = 10;
 const SK_HOOKS = 11;
-const SK_FIXED_ROWS = 12;
+const SK_DYNAMIC = 12;
+const SK_FIXED_ROWS = 13;
+
+// Rows on the dynamic content screen; list rows follow.
+const DY_TOKEN = 3;
+const DY_LIST = 4;
+const DY_FIXED_ROWS = 5;
+const DY_FIELDS = ["serviceUrl", "serviceProject", "serviceTokenEnv", "serviceToken"] as const;
 
 /** A list entry on the skills step; wiki entries carry their type and name. */
 type CatalogPick = CatalogEntry & { pageType?: string; name?: string; blocked?: string };
@@ -133,7 +145,8 @@ type InputField =
   | "token"
   | "pageType"
   | "reference"
-  | "skillName";
+  | "skillName"
+  | (typeof DY_FIELDS)[number];
 
 export class Wizard {
   step: Step = "agents";
@@ -201,6 +214,26 @@ export class Wizard {
   tokenSaved: Result<void> | undefined;
   /** `npx` found on `PATH`, if any. */
   npx: string | undefined;
+  // content service (instruction 0030)
+  serviceUrl = "";
+  /** Service project UUID. */
+  serviceProject = "";
+  serviceTokenEnv = service.DEFAULT_SERVICE_TOKEN_ENV;
+  /** Token typed in this session; never drawn. */
+  serviceToken = "";
+  /** `[service] token` from `.harness/local.toml`, or why it could not be read. */
+  readonly storedServiceToken: Result<Secret | undefined>;
+  /** Result of the last connection test and listing. */
+  listing: service.Listing | undefined;
+  /** Picked dynamic skills: address → tracked by Git. */
+  dynSkillPicks = new Map<string, boolean>();
+  /** Picked dynamic reference addresses. */
+  dynRefPicks: string[] = [];
+  /** Overridable for tests. */
+  fetchService: service.Fetch = fetch;
+  env: NodeJS.ProcessEnv = process.env;
+  /** Outcome of saving the typed service token after a successful apply. */
+  serviceTokenSaved: Result<void> | undefined;
   /** Index of the skills catalog entry on the install screen. */
   installPick = 0;
   /** Confirmed runs waiting for the terminal handover (see `takeRun`). */
@@ -226,6 +259,14 @@ export class Wizard {
     this.artifacts = pick(start?.artifacts, d.artifacts);
     this.docs = pick(start?.docs, d.docs);
     this.references = pick(start?.references, d.references);
+    // Connection settings: `harness.toml`, else `project.json`, else defaults.
+    const recorded = this.loaded.ok ? this.loaded.value.config?.service : undefined;
+    const initial = this.project.ok ? this.project.value.config.service : undefined;
+    this.serviceUrl = recorded?.url ?? initial?.url ?? "";
+    this.serviceProject = recorded?.project ?? initial?.project ?? "";
+    this.serviceTokenEnv =
+      recorded?.tokenEnv ?? initial?.tokenEnv ?? service.DEFAULT_SERVICE_TOKEN_ENV;
+    this.storedServiceToken = attempt(() => loadToken(root.path, "service"));
     this.agents = this.agentEntries().map((entry) => ({
       entry,
       selected: entry.default,
@@ -345,6 +386,8 @@ export class Wizard {
         return this.skillsEntries().length + this.docEntries().length;
       case "hooks":
         return this.hookEntries().length;
+      case "dynamic":
+        return DY_FIXED_ROWS + this.dynItems().length;
       default:
         return 0;
     }
@@ -365,6 +408,7 @@ export class Wizard {
     if (this.step === "skills") {
       return [SK_LOCATION, SK_TOKEN, SK_TYPE, SK_REF, SK_NAME].includes(this.focus);
     }
+    if (this.step === "dynamic") return this.focus <= DY_TOKEN;
     return false;
   }
 
@@ -373,6 +417,7 @@ export class Wizard {
     if (this.step === "paths") {
       return (["instructions", "artifacts", "docs", "references"] as const)[f];
     }
+    if (this.step === "dynamic") return DY_FIELDS[f];
     if (this.step !== "skills") return undefined;
     if (f === SK_LOCATION) {
       if (this.wiki) return "tokenEnv";
@@ -402,6 +447,8 @@ export class Wizard {
       this.acceptPartial = !this.acceptPartial;
     } else if (this.step === "catalog" && f >= this.skillsEntries().length) {
       this.toggleDoc(f - this.skillsEntries().length);
+    } else if (this.step === "dynamic" && f >= DY_FIXED_ROWS) {
+      this.toggleDynamic(f - DY_FIXED_ROWS);
     } else if (this.step === "hooks") {
       const id = this.hookEntries()[f]?.id;
       if (id === undefined) return;
@@ -436,6 +483,10 @@ export class Wizard {
         return;
       case "hooks":
         this.focus = SK_HOOKS;
+        this.step = "skills";
+        return;
+      case "dynamic":
+        this.focus = SK_DYNAMIC;
         this.step = "skills";
         return;
       case "preview":
@@ -490,6 +541,10 @@ export class Wizard {
       case "hooks":
         this.back();
         return;
+      case "dynamic":
+        if (this.focus >= DY_FIXED_ROWS) this.toggleDynamic(this.focus - DY_FIXED_ROWS);
+        else await this.loadService();
+        return;
       case "agents":
         if (this.focus === this.agentInstallRow()) {
           this.go("agentInstall");
@@ -520,6 +575,8 @@ export class Wizard {
             return this.go("catalog");
           case SK_HOOKS:
             return this.go("hooks");
+          case SK_DYNAMIC:
+            return this.go("dynamic");
           default:
             if (this.focus >= SK_FIXED_ROWS) return this.pickCatalog(this.focus - SK_FIXED_ROWS);
             return this.openPreview();
@@ -826,7 +883,7 @@ export class Wizard {
       }
       if (this.hooks.length > 0) c.hooks = this.hooks.map((id) => ({ id }));
       else delete c.hooks;
-      return c;
+      return this.withDynamic(c, base);
     }
     const layout = this.layout();
     const c = defaultConfig();
@@ -844,7 +901,7 @@ export class Wizard {
     }
     c.skills = this.importedSkills();
     if (this.hooks.length > 0) c.hooks = this.hooks.map((id) => ({ id }));
-    return c;
+    return this.withDynamic(c, undefined);
   }
 
   private importedSkills(): HarnessConfig["skills"] {
@@ -937,12 +994,163 @@ export class Wizard {
   private stopAdding() {
     this.adding = false;
     this.docPicks = [];
+    this.dynSkillPicks.clear();
+    this.dynRefPicks = [];
+    this.listing = undefined;
     this.refreshing = false;
     this.prepared = this.checked;
     this.imports = [];
     this.localLocked = undefined;
     this.hooks = [];
     this.step = "verify";
+  }
+
+  // ------------------------------------------------- content service (0030)
+
+  /** Listed skills, then listed references. */
+  dynItems(): (service.SkillItem | service.Item)[] {
+    const l = this.listing;
+    return l ? [...l.skills, ...l.references] : [];
+  }
+
+  /**
+   * Token order: the environment variable, then the token typed in this
+   * session, then the stored one. Never drawn.
+   */
+  serviceTokenValue(): Secret | undefined {
+    const name = this.serviceTokenEnv.trim();
+    const fromEnv = isEnvName(name) ? Secret.from(this.env[name] ?? "") : undefined;
+    const stored = this.storedServiceToken.ok ? this.storedServiceToken.value : undefined;
+    return fromEnv ?? Secret.from(this.serviceToken) ?? stored;
+  }
+
+  /** Tests the connection and lists items. Picks are cleared: they belong to one listing. */
+  private async loadService() {
+    let url: string;
+    try {
+      url = service.checkUrl(this.serviceUrl);
+    } catch (e) {
+      this.message = (e as Error).message;
+      return;
+    }
+    if (!isUuid(this.serviceProject.trim())) {
+      this.message = "프로젝트 ID는 서비스 프로젝트 UUID여야 합니다.";
+      return;
+    }
+    if (!isEnvName(this.serviceTokenEnv.trim())) {
+      this.message = "토큰 환경변수 이름은 A-Z, 0-9, _만 쓸 수 있습니다 (토큰 값이 아님).";
+      return;
+    }
+    this.dynSkillPicks.clear();
+    this.dynRefPicks = [];
+    const token = this.serviceTokenValue();
+    this.listing = await service.list(
+      { url, project: this.serviceProject.trim(), token: token?.expose() },
+      this.fetchService,
+    );
+    const st = this.listing.status;
+    this.message =
+      st.kind === "connected"
+        ? `연결됨 (서비스 ${st.version}): 스킬 ${this.listing.skills.length}개, 참조 문서 ${this.listing.references.length}개`
+        : statusText(st);
+  }
+
+  private recordedService(): HarnessConfig | undefined {
+    return this.adding && this.loaded.ok ? this.loaded.value.config : undefined;
+  }
+
+  /** State of a listed item. Only "선택 가능" and the picked states can be toggled. */
+  dynState(item: service.SkillItem | service.Item): string {
+    const base = this.recordedService();
+    if ("name" in item) {
+      if (item.blocked) return "사용 불가";
+      if (base?.dynamicSkills?.some((d) => d.address === item.address)) return "배치됨";
+      const pick = this.dynSkillPicks.get(item.address);
+      if (pick !== undefined) return pick ? "선택(Git 추적)" : "선택(Git 추적 안 함)";
+      const name = item.name.toLowerCase();
+      const taken = [
+        ...this.harnessSkillNames(),
+        ...this.imports.map((i) => i.skillId),
+        ...(base?.dynamicSkills ?? []).map((d) => d.id),
+        ...(this.listing?.skills ?? [])
+          .filter((x) => this.dynSkillPicks.has(x.address))
+          .map((x) => x.name),
+      ];
+      if (taken.some((t) => t.toLowerCase() === name)) return "충돌";
+      return "선택 가능";
+    }
+    if (base?.dynamicReferences?.some((d) => d.address === item.address)) return "기록됨";
+    return this.dynRefPicks.includes(item.address) ? "선택" : "선택 가능";
+  }
+
+  /** Skills cycle: not picked → tracked → untracked → not picked. */
+  private toggleDynamic(i: number) {
+    const item = this.dynItems()[i];
+    if (!item) return;
+    const state = this.dynState(item);
+    if ("name" in item) {
+      if (state === "사용 불가") this.message = `\`${item.label}\`: ${item.blocked}.`;
+      else if (state === "배치됨") this.message = `\`${item.name}\`은 이미 배치했습니다.`;
+      else if (state === "충돌")
+        this.message = `\`${item.name}\`은 다른 스킬과 이름이 같아 배치하지 않습니다.`;
+      else if (state === "선택 가능") this.dynSkillPicks.set(item.address, true);
+      else if (state === "선택(Git 추적)") this.dynSkillPicks.set(item.address, false);
+      else this.dynSkillPicks.delete(item.address);
+      return;
+    }
+    if (state === "기록됨") this.message = `\`${item.label}\`은 이미 기록했습니다.`;
+    else
+      this.dynRefPicks =
+        state === "선택"
+          ? this.dynRefPicks.filter((a) => a !== item.address)
+          : [...this.dynRefPicks, item.address];
+  }
+
+  /** Stubs to place in this apply. */
+  private pickedStubs(): service.Stub[] {
+    return (this.listing?.skills ?? [])
+      .filter((x) => this.dynSkillPicks.has(x.address))
+      .map((x) => ({ name: x.name, description: x.description, address: x.address }));
+  }
+
+  /** `[service]` and dynamic lists: the recorded ones plus this session's picks. */
+  private withDynamic(c: HarnessConfig, base: HarnessConfig | undefined): HarnessConfig {
+    const skills = [
+      ...(base?.dynamicSkills ?? []),
+      ...this.pickedStubs().map((x) => ({
+        id: x.name,
+        address: x.address,
+        track: this.dynSkillPicks.get(x.address) ?? true,
+      })),
+    ];
+    const refs = [
+      ...(base?.dynamicReferences ?? []),
+      ...(this.listing?.references ?? [])
+        .filter((x) => this.dynRefPicks.includes(x.address))
+        .map((x) => ({ address: x.address, title: x.label })),
+    ];
+    // Written once the service was used: recorded, connected now, or picked from.
+    const used =
+      base?.service !== undefined ||
+      this.listing?.status.kind === "connected" ||
+      skills.length > 0 ||
+      refs.length > 0;
+    if (used && this.serviceUrl.trim() !== "") {
+      c.service = {
+        url: this.serviceUrl.trim().replace(/\/+$/, ""),
+        project: this.serviceProject.trim().toLowerCase(),
+        tokenEnv: this.serviceTokenEnv.trim(),
+      };
+    } else if (base?.service) {
+      c.service = base.service;
+    } else {
+      delete c.service;
+    }
+    if (skills.length > 0) c.dynamicSkills = skills;
+    else delete c.dynamicSkills;
+    if (refs.length > 0) c.dynamicReferences = refs;
+    else delete c.dynamicReferences;
+    return c;
   }
 
   docEntries(): catalog.DocsEntry[] {
@@ -1002,6 +1210,7 @@ export class Wizard {
             this.agentEntries(),
             this.hookEntries(),
             downloads,
+            this.pickedStubs(),
           ))(),
       );
     }
@@ -1028,6 +1237,11 @@ export class Wizard {
     if (applied && typed && typed.expose() !== stored?.expose()) {
       this.tokenSaved = attempt(() => saveToken(this.root.path, typed));
     }
+    const typedService = Secret.from(this.serviceToken);
+    const storedService = this.storedServiceToken.ok ? this.storedServiceToken.value : undefined;
+    if (applied && typedService && typedService.expose() !== storedService?.expose()) {
+      this.serviceTokenSaved = attempt(() => saveToken(this.root.path, typedService, "service"));
+    }
     this.result = result;
     this.go("done");
   }
@@ -1037,7 +1251,10 @@ export class Wizard {
   /** Sidebar position; the catalog views belong to the skills step. */
   stepIndex(): number {
     const shown =
-      this.step === "catalog" || this.step === "install" || this.step === "hooks"
+      this.step === "catalog" ||
+      this.step === "install" ||
+      this.step === "hooks" ||
+      this.step === "dynamic"
         ? "skills"
         : this.step === "verify" || this.step === "agentInstall"
           ? "agents"
@@ -1055,6 +1272,7 @@ export class Wizard {
     if (this.step === "install") return `${base} ─ 공개 스킬 설치`;
     if (this.step === "agentInstall") return `${base} ─ 설치 확인`;
     if (this.step === "hooks") return `${base} ─ 훅 추가`;
+    if (this.step === "dynamic") return `${base} ─ 동적 콘텐츠`;
     if (this.step === "verify") return "초기화된 프로젝트";
     if (this.step === "update") return "초기화된 프로젝트 ─ 스킬 갱신";
     return base;
@@ -1079,6 +1297,8 @@ export class Wizard {
           : "↑↓ 스크롤  Enter·Esc·q 종료";
       case "hooks":
         return "↑↓ 이동  Space 선택  Enter·Esc 돌아가기";
+      case "dynamic":
+        return "↑↓ 이동  입력 칸·버튼에서 Enter 연결 시험  목록에서 Space·Enter 선택  Esc 돌아가기";
       case "agents":
         return "↑↓ 이동  Space 선택·배치 전환  Enter 버튼 실행·다음  Esc·q 종료";
       case "agentInstall":
@@ -1115,6 +1335,7 @@ export class Wizard {
       install: () => this.installLines(),
       update: () => this.updateLines(),
       hooks: () => this.hookLines(),
+      dynamic: () => this.dynamicLines(),
     }[this.step]();
     if (this.message) v.push(raw(""), { text: this.message, bold: true });
     return v;
@@ -1190,11 +1411,20 @@ export class Wizard {
       const e = this.hookEntries().find((x) => x.id === h.id);
       v.push(raw(`훅(참고): ${e ? display(e.title) : `${h.id} (알 수 없음)`}`));
     }
+    if (c.service) {
+      v.push(raw(`콘텐츠 서비스: ${c.service.url} (프로젝트 ${c.service.project})`));
+    }
+    for (const d of c.dynamicSkills ?? []) {
+      v.push(raw(`동적 스킬: ${d.id}  ${d.address}${d.track ? "" : "  (Git 추적 안 함)"}`));
+    }
+    for (const d of c.dynamicReferences ?? []) {
+      v.push(raw(`동적 참조 문서: ${d.title}  ${d.address}`));
+    }
     const actions = this.verifyActions();
     if (actions.length > 0) v.push(raw(""), raw("작업:"));
     if (this.canAdd()) {
       v.push(raw("추가 작업은 기존 내용을 바꾸지 않고 더하기만 합니다."));
-      v.push(this.row(0, "[스킬 추가] 로컬 폴더·위키·공개 스킬"));
+      v.push(this.row(0, "[스킬 추가] 로컬 폴더·위키·공개 스킬·동적 콘텐츠"));
       v.push(this.row(1, "[훅 추가] 참고 항목 기록과 안내"));
       if (this.guidanceStale()) {
         v.push(
@@ -1344,6 +1574,10 @@ export class Wizard {
         `[카탈로그 보기] 공개 스킬 설치·문서 내려받기 (문서 ${this.docPicks.length}개 선택)`,
       ),
       this.row(SK_HOOKS, `[훅 추가] 참고 항목 선택 (${this.hooks.length}개 선택)`),
+      this.row(
+        SK_DYNAMIC,
+        `[동적 콘텐츠] 콘텐츠 서비스 스킬·참조 문서 (스킬 ${this.dynSkillPicks.size}개·문서 ${this.dynRefPicks.length}개 선택)`,
+      ),
     ];
     if (this.wiki && !this.storedToken.ok) {
       v.push(raw(`  토큰 파일 오류: ${this.storedToken.error}`));
@@ -1421,7 +1655,66 @@ export class Wizard {
     const t = this.tokenSaved;
     if (t?.ok) v.push(raw(`게이트웨이 토큰을 ${LOCAL_FILE}에 저장했습니다 (Git 무시 경로).`));
     else if (t) v.push(raw(`게이트웨이 토큰 저장 실패: ${t.error}`));
+    const st = this.serviceTokenSaved;
+    if (st?.ok) v.push(raw(`서비스 토큰을 ${LOCAL_FILE}에 저장했습니다 (Git 무시 경로).`));
+    else if (st) v.push(raw(`서비스 토큰 저장 실패: ${st.error}`));
     v.push(raw(""), raw("Git 커밋·푸시는 하지 않았습니다."));
+    return v;
+  }
+
+  private dynamicLines(): Line[] {
+    const f = this.focus;
+    const name = this.serviceTokenEnv.trim();
+    const fromEnv = isEnvName(name) && Secret.from(this.env[name] ?? "") !== undefined;
+    // The token value is never drawn.
+    const token = fromEnv
+      ? `환경변수 ${name} 사용`
+      : this.serviceToken.trim() !== ""
+        ? "입력됨 (표시하지 않음, 적용 후 .harness/local.toml에 저장)"
+        : !this.storedServiceToken.ok
+          ? "저장된 토큰을 읽지 못함"
+          : this.storedServiceToken.value
+            ? "저장된 토큰 사용"
+            : "없음";
+    const v = [
+      this.row(0, `서비스 URL: ${input(this.serviceUrl, f === 0)}`),
+      this.row(1, `프로젝트 UUID: ${input(this.serviceProject, f === 1)}`),
+      this.row(2, `토큰 환경변수 이름: ${input(this.serviceTokenEnv, f === 2)}`),
+      this.row(DY_TOKEN, `토큰: ${token}${f === DY_TOKEN ? "▏" : ""}`),
+      this.row(DY_LIST, "[연결 시험·목록 불러오기] (네트워크는 이때만 사용)"),
+    ];
+    if (!this.storedServiceToken.ok)
+      v.push(raw(`  토큰 파일 오류: ${this.storedServiceToken.error}`));
+    const l = this.listing;
+    if (l) {
+      v.push(raw(""), { text: `상태: ${statusText(l.status)}`, bold: true });
+      if (l.skills.length > 0) v.push(raw(""), { text: "동적 스킬 (스텁만 배치)", bold: true });
+      l.skills.forEach((x, i) => {
+        v.push(
+          this.row(DY_FIXED_ROWS + i, `[${this.dynState(x)}] ${x.name || x.label}  ${x.address}`),
+        );
+        if (x.description) v.push(raw(`      ${x.description}`));
+        if (x.blocked) v.push(raw(`      ${x.blocked}`));
+      });
+      if (l.references.length > 0) {
+        v.push(raw(""), { text: "동적 참조 문서 (지침에 주소만 기록)", bold: true });
+      }
+      l.references.forEach((x, i) => {
+        const at = DY_FIXED_ROWS + l.skills.length + i;
+        v.push(this.row(at, `[${this.dynState(x)}] ${x.label}  ${x.address}`));
+      });
+    }
+    v.push(raw(""));
+    v.push(
+      raw("본문은 저장하지 않습니다. 에이전트가 쓸 때마다 서비스에서 최신 리비전을 읽습니다."),
+    );
+    v.push(raw("스킬은 Space로 선택(Git 추적) → 선택(Git 추적 안 함) → 해제 순서로 바뀝니다."));
+    v.push(raw("목록을 다시 불러오면 이번 선택은 지워집니다. 이미 배치한 항목은 바꾸지 않습니다."));
+    v.push(
+      raw(
+        "에이전트 MCP 설정 등록은 하지 않습니다. 필요하면 `<URL>/mcp`(Streamable HTTP, Bearer 토큰)를 에이전트 설정에 직접 등록하세요.",
+      ),
+    );
     return v;
   }
 
@@ -1580,6 +1873,21 @@ async function settle<T>(p: Promise<T>): Promise<Result<T>> {
 }
 
 const raw = (text: string): Line => ({ text });
+
+function statusText(st: service.Status): string {
+  switch (st.kind) {
+    case "connected":
+      return `연결됨 (서비스 ${st.version})`;
+    case "auth-failed":
+      return st.noToken
+        ? `인증 실패: 토큰이 없습니다. 프로젝트 목록은 프로젝트 토큰이 있어야 읽을 수 있습니다 (서비스 ${st.version})`
+        : `인증 실패: 토큰이 틀렸거나 만료됐거나, 프로젝트 UUID가 없습니다 (서비스는 둘을 구분하지 않음, 서비스 ${st.version})`;
+    case "unreachable":
+      return `연결 불가: ${st.detail}`;
+    case "incompatible":
+      return `호환되지 않는 버전: ${st.detail}`;
+  }
+}
 const textLines = (s: string) =>
   s
     .split("\n")

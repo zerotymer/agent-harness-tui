@@ -264,6 +264,35 @@ export interface HarnessConfig {
    * empty, so files written before it stay unchanged.
    */
   hooks?: HookConfig[];
+  /** Content service (Stage 2 spec §7, instruction 0030). */
+  service?: ServiceConfig;
+  /** Omitted when empty. */
+  dynamicSkills?: DynamicSkillConfig[];
+  /** Omitted when empty. */
+  dynamicReferences?: DynamicReferenceConfig[];
+}
+
+export interface ServiceConfig {
+  url: string;
+  /** Service project UUID, lowercase. */
+  project: string;
+  /** Name of the environment variable, never a value. */
+  tokenEnv: string;
+}
+
+export interface DynamicSkillConfig {
+  /** Skill `name` from the service; also the stub directory name. */
+  id: string;
+  /** `<repository UUID>/<item UUID>`: always the latest revision. */
+  address: string;
+  /** false: the stubs are added to the managed `.gitignore` block. */
+  track: boolean;
+}
+
+export interface DynamicReferenceConfig {
+  address: string;
+  /** Display name (the service aliases). */
+  title: string;
 }
 
 export interface HookConfig {
@@ -340,6 +369,9 @@ export const HARNESS_CONFIG: ContractSpec<HarnessConfig> = {
       "sources",
       "skills",
       "hooks",
+      "service",
+      "dynamic_skills",
+      "dynamic_references",
     ]);
     const rawPaths = req(o, "paths", "root", (v) => v);
     const backlog = table(
@@ -402,6 +434,7 @@ export const HARNESS_CONFIG: ContractSpec<HarnessConfig> = {
           list((v, at) => ({ id: req(table(v, at, ["id"]), "id", at, str) })),
         ),
       ),
+      ...dynamicFields(o),
     };
   },
 
@@ -423,6 +456,32 @@ export const HARNESS_CONFIG: ContractSpec<HarnessConfig> = {
         compact({ id: k.id, source: k.source, ref: k.reference, type: k.pageType }),
       ),
       ...(c.hooks?.length ? { hooks: c.hooks.map((h) => ({ id: h.id })) } : {}),
+      ...(c.service
+        ? {
+            service: {
+              url: c.service.url,
+              project: c.service.project,
+              token_env: c.service.tokenEnv,
+            },
+          }
+        : {}),
+      ...(c.dynamicSkills?.length
+        ? {
+            dynamic_skills: c.dynamicSkills.map((d) => ({
+              id: d.id,
+              address: d.address,
+              track: d.track,
+            })),
+          }
+        : {}),
+      ...(c.dynamicReferences?.length
+        ? {
+            dynamic_references: c.dynamicReferences.map((d) => ({
+              address: d.address,
+              title: d.title,
+            })),
+          }
+        : {}),
     };
   },
 
@@ -497,9 +556,133 @@ export const HARNESS_CONFIG: ContractSpec<HarnessConfig> = {
         if (k.pageType !== undefined) p.push(`skill \`${k.id}\`: type is only for wiki-gateway`);
       }
     }
+    dynamicProblems(c, p);
     return p;
   },
 };
+
+function dynamicFields(o: Obj): Partial<HarnessConfig> {
+  const out: Partial<HarnessConfig> = {};
+  const service = opt(o, "service", "root", (v, at) => {
+    const s = table(v, at, ["url", "project", "token_env"]);
+    return {
+      url: req(s, "url", at, str),
+      project: req(s, "project", at, str),
+      tokenEnv: req(s, "token_env", at, str),
+    };
+  });
+  if (service) out.service = service;
+  const skills = opt(
+    o,
+    "dynamic_skills",
+    "root",
+    list((v, at) => {
+      const d = table(v, at, ["id", "address", "track"]);
+      return {
+        id: req(d, "id", at, str),
+        address: req(d, "address", at, str),
+        track: req(d, "track", at, bool),
+      };
+    }),
+  );
+  if (skills?.length) out.dynamicSkills = skills;
+  const refs = opt(
+    o,
+    "dynamic_references",
+    "root",
+    list((v, at) => {
+      const d = table(v, at, ["address", "title"]);
+      return { address: req(d, "address", at, str), title: req(d, "title", at, str) };
+    }),
+  );
+  if (refs?.length) out.dynamicReferences = refs;
+  return out;
+}
+
+function dynamicProblems(c: HarnessConfig, p: string[]): void {
+  const s = c.service;
+  if (s) {
+    if (!isServiceUrl(s.url)) {
+      p.push("service.url must be https://, or http:// to a loopback address");
+    }
+    if (!isUuid(s.project) || s.project !== s.project.toLowerCase()) {
+      p.push("service.project must be a lowercase service project UUID");
+    }
+    if (!isEnvName(s.tokenEnv)) {
+      p.push(
+        `service.token_env \`${s.tokenEnv}\` must be an environment variable name (A-Z, 0-9, _), never a token value`,
+      );
+    }
+  }
+  const skills = c.dynamicSkills ?? [];
+  const refs = c.dynamicReferences ?? [];
+  if (!s && (skills.length > 0 || refs.length > 0)) {
+    p.push("dynamic_skills and dynamic_references need [service]");
+  }
+  unique(
+    p,
+    "dynamic skill",
+    skills.map((d) => d.id),
+  );
+  unique(
+    p,
+    "dynamic skill address",
+    skills.map((d) => d.address),
+  );
+  unique(
+    p,
+    "dynamic reference",
+    refs.map((d) => d.address),
+  );
+  for (const d of skills) {
+    if (!isSlug(d.id)) p.push(`dynamic skill id \`${d.id}\` must be a slug`);
+    if (c.skills.some((k) => k.id.toLowerCase() === d.id.toLowerCase())) {
+      p.push(`dynamic skill \`${d.id}\` has the same name as a skill`);
+    }
+    if (!isAddress(d.address))
+      p.push(`dynamic skill \`${d.id}\`: address must be <repository UUID>/<item UUID>`);
+  }
+  for (const d of refs) {
+    if (!isAddress(d.address))
+      p.push(`dynamic reference \`${d.address}\`: address must be <repository UUID>/<item UUID>`);
+    if (d.title.trim() === "" || /\p{Cc}/u.test(d.title)) {
+      p.push(`dynamic reference \`${d.address}\`: title is invalid`);
+    }
+  }
+}
+
+/** `https://`, or `http://` to a loopback host; no credentials, query or fragment. */
+export function isServiceUrl(s: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return false;
+  }
+  const loopback =
+    u.hostname === "localhost" || /^127\./.test(u.hostname) || u.hostname === "[::1]";
+  return (
+    (u.protocol === "https:" || (u.protocol === "http:" && loopback)) &&
+    !u.username &&
+    !u.password &&
+    !u.search &&
+    !u.hash &&
+    !s.endsWith("/")
+  );
+}
+
+/** `<repository UUID>/<item UUID>` in lowercase, without `@<ref>`. */
+export function isAddress(s: string): boolean {
+  const [repo, item, ...rest] = s.split("/");
+  return (
+    rest.length === 0 &&
+    repo !== undefined &&
+    item !== undefined &&
+    isUuid(repo) &&
+    isUuid(item) &&
+    s === s.toLowerCase()
+  );
+}
 
 // ------------------------------------------------------- harness.lock.json
 

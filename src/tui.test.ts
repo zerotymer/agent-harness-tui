@@ -5,7 +5,9 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { hasWrites } from "./apply.js";
 import { builtinText } from "./catalog.js";
+import { BODY, fakeService, ITEMS, PROJECT, REPO, TOKEN } from "./fake-service.test.js";
 import { NPX } from "./install.js";
 import { loadToken } from "./local.js";
 import { ProjectRoot } from "./paths.js";
@@ -19,7 +21,8 @@ const SK_ADD = 8;
 const SK_LIST = 9;
 const SK_CATALOGS = 10;
 const SK_HOOKS = 11;
-const SK_FIXED_ROWS = 12;
+const SK_DYNAMIC = 12;
+const SK_FIXED_ROWS = 13;
 
 /** A directory with stub executables, used as `PATH`. */
 function stubBin(names: string[]): string {
@@ -810,4 +813,156 @@ test("agent IDs missing from the configuration are kept and shown as unknown", a
   assert.equal(again.step, "verify");
   assert.match(screen(again), /에이전트: claude-code \(알 수 없음/);
   assert.match(p.read("harness.toml"), /id = "claude-code"/, "kept in harness.toml");
+});
+
+// Dynamic content screen rows (see `tui.ts`).
+const DY_TOKEN = 3;
+const DY_LIST = 4;
+const DY_FIXED_ROWS = 5;
+
+/** Files below `dir`, relative, `.git` excluded. */
+function allFiles(dir: string, base = dir): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const abs = path.join(dir, e.name);
+    return e.isDirectory() ? allFiles(abs, base) : [path.relative(base, abs)];
+  });
+}
+
+/** Opens the dynamic screen, types the connection and lists the fake service. */
+async function listDynamic(w: Wizard, url: string) {
+  w.focus = SK_DYNAMIC;
+  await press(w, "enter");
+  assert.equal(w.step, "dynamic");
+  w.env = {};
+  w.serviceUrl = url;
+  w.serviceProject = PROJECT;
+  w.focus = DY_TOKEN;
+  if (!w.storedServiceToken.ok || !w.storedServiceToken.value) await typed(w, TOKEN);
+  w.focus = DY_LIST;
+  await press(w, "enter");
+}
+
+test("dynamic skills become stubs and references guidance; no body or token in tracked files", async () => {
+  const fake = await fakeService();
+  using p = project();
+  try {
+    const w = await p.wizard();
+    await press(w, "enter", 2);
+    await listDynamic(w, fake.url);
+    assert.match(screen(w), /연결됨 \(서비스 0\.1\.0\)/);
+    assert.ok(!screen(w).includes(TOKEN), "the token is never drawn");
+    w.focus = DY_FIXED_ROWS; // team-release: tracked
+    await typed(w, " ");
+    w.focus = DY_FIXED_ROWS + 1; // private-ops: untracked
+    await typed(w, "  ");
+    w.focus = DY_FIXED_ROWS + 2; // invalid name
+    await typed(w, " ");
+    assert.match(w.message ?? "", /폴더 이름/);
+    w.focus = DY_FIXED_ROWS + 3; // reference
+    await typed(w, " ");
+    assert.match(screen(w), /\[선택\(Git 추적 안 함\)\] private-ops/);
+    await press(w, "esc");
+    assert.equal(w.step, "skills");
+    w.focus = SK_KIND;
+    await press(w, "enter");
+    assert.equal(w.step, "preview");
+    assert.doesNotMatch(screen(w), /CONFLICT/, screen(w));
+    await press(w, "enter");
+    assert.equal(w.step, "done", screen(w));
+
+    const stub = p.read(".claude/skills/team-release/SKILL.md");
+    assert.match(stub, /^---\nname: "team-release"\ndescription: "Release steps/);
+    assert.match(stub, new RegExp(`${REPO}/${ITEMS[0]?.id}`));
+    assert.ok(fs.existsSync(p.abs(".claude/skills/private-ops/SKILL.md")));
+    const ignore = p.read(".gitignore");
+    assert.match(ignore, /^\/\.claude\/skills\/private-ops\/$/m);
+    assert.doesNotMatch(ignore, /team-release/);
+    const toml = p.read("harness.toml");
+    assert.match(toml, /\[service\]\nurl = "http:\/\/127\.0\.0\.1:\d+"/);
+    assert.match(toml, /token_env = "HARNESS_SERVICE_TOKEN"/);
+    assert.match(toml, /id = "private-ops"\naddress = "[^"]+"\ntrack = false/);
+    assert.match(toml, /title = "deploy runbook"/);
+    assert.match(p.read("CLAUDE.md"), /### Content service/);
+    assert.match(
+      p.read("CLAUDE.md"),
+      new RegExp(`\\| deploy runbook \\| \`${REPO}/${ITEMS[3]?.id}\` \\|`),
+    );
+    assert.match(p.read("CLAUDE_ko.md"), /### 콘텐츠 서비스/);
+    assert.doesNotMatch(
+      p.read("CLAUDE.md"),
+      /private-ops/,
+      "dynamic skill names stay out of guidance",
+    );
+    for (const f of allFiles(p.dir)) {
+      const text = p.read(f);
+      assert.ok(!text.includes(BODY), `${f} has no body`);
+      if (f !== path.join(".harness", "local.toml"))
+        assert.ok(!text.includes(TOKEN), `${f} has no token`);
+    }
+    assert.equal(loadToken(p.dir, "service")?.expose(), TOKEN);
+    assert.ok(fake.requests.every((r) => !r.path.includes("/files/")));
+
+    // The check needs no service: recorded stubs are not planned again.
+    const seen = fake.requests.length;
+    const again = await p.wizard();
+    assert.equal(again.step, "verify");
+    assert.ok(again.prepared?.ok && !hasWrites(again.prepared.value.plan), screen(again));
+    assert.match(screen(again), /동적 스킬: private-ops .* \(Git 추적 안 함\)/);
+    assert.equal(fake.requests.length, seen);
+
+    // Adding: recorded items are shown as such and cannot be picked again.
+    await press(again, "enter"); // [스킬 추가]
+    await listDynamic(again, fake.url);
+    assert.match(screen(again), /\[배치됨\] team-release/);
+    assert.match(screen(again), /\[기록됨\] deploy runbook/);
+  } finally {
+    await fake.close();
+  }
+});
+
+test("dynamic stubs never overwrite a skill directory the tool did not create", async () => {
+  const fake = await fakeService();
+  using p = project();
+  try {
+    fs.mkdirSync(p.abs(".claude/skills/team-release"), { recursive: true });
+    const w = await p.wizard();
+    await press(w, "enter", 2);
+    await listDynamic(w, fake.url);
+    w.focus = DY_FIXED_ROWS;
+    await typed(w, " ");
+    await press(w, "esc");
+    w.focus = SK_KIND;
+    await press(w, "enter");
+    assert.match(screen(w), /CONFLICT\s+\.claude\/skills\/team-release\/SKILL\.md/);
+    await press(w, "enter");
+    assert.equal(w.step, "preview");
+    assert.ok(!fs.existsSync(p.abs(".claude/skills/team-release/SKILL.md")));
+  } finally {
+    await fake.close();
+  }
+});
+
+test("connection problems are shown and nothing is listed", async () => {
+  const fake = await fakeService("0.2.0");
+  using p = project();
+  try {
+    const w = await p.wizard();
+    await press(w, "enter", 2);
+    await listDynamic(w, fake.url);
+    assert.match(screen(w), /호환되지 않는 버전: 서비스 0\.2\.0 \(지원: >=0\.1\.0 <0\.2\.0/);
+    assert.equal(w.rows(), DY_FIXED_ROWS);
+    fake.version = "0.1.3";
+    w.serviceToken = "wrong";
+    await press(w, "enter");
+    assert.match(screen(w), /인증 실패: 토큰이 틀렸거나/);
+    w.serviceUrl = "http://hcs.example";
+    await press(w, "enter");
+    assert.match(w.message ?? "", /https:\/\//);
+    w.serviceUrl = fake.url;
+    w.serviceProject = "my-project";
+    await press(w, "enter");
+    assert.match(w.message ?? "", /UUID/);
+  } finally {
+    await fake.close();
+  }
 });

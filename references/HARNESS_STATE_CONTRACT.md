@@ -43,12 +43,14 @@ url = "https://harness.example.internal"
 project = "0199a6c2-3f4e-7a10-8b2d-5c6e7f8a9b0c"
 token_env = "HARNESS_SERVICE_TOKEN"  # variable name only, never a value
 
-[[dynamic_skills]]
-id = "team-release"             # skill name from the service
+[[dynamic_skills]]               # optional: one per placed stub (instruction 0030)
+id = "team-release"             # skill `name` from the service; the stub directory name
+address = "0199a6c2-0000-7000-8000-000000000001/0199a6c2-0000-7000-8000-00000000000a"  # <repository UUID>/<item UUID>, latest revision
 track = true                    # false: stubs are added to .gitignore
 
-[[dynamic_references]]
-path = "runbooks/deploy.md"     # reference path in the service
+[[dynamic_references]]           # optional
+address = "0199a6c2-0000-7000-8000-000000000001/0199a6c2-0000-7000-8000-00000000000d"
+title = "deploy runbook"        # service aliases, for display
 
 [[sources]]
 id = "wiki"
@@ -79,9 +81,9 @@ id = "claude-code-hooks"        # a hook id from the project configuration; noth
 
 - `paths.instructions` is required. Managed paths must not duplicate (ignoring case) or nest inside each other.
 - `backlog.path` must be `agent.db`.
-- Agent, source, skill, dynamic skill and hook IDs must be unique. Dynamic reference paths must be unique. `hooks` is written only when it has entries.
-- `[service]`: `url` is `https://`, or `http://` to a loopback address only. `project` is the service project UUID (compared case-insensitively, stored lowercase). `token_env` matches `[A-Z_][A-Z0-9_]*`.
-- `dynamic_skills` and `dynamic_references` need `[service]`. A dynamic skill ID is a slug and must not equal a skill ID (ignoring case).
+- Agent, source, skill, dynamic skill and hook IDs must be unique. Dynamic skill addresses and dynamic reference addresses must be unique. `service`, `dynamic_skills` and `dynamic_references` are written only when present, so older files stay unchanged. `hooks` is written only when it has entries.
+- `[service]`: `url` is `https://`, or `http://` to a loopback address only. `url` has no trailing `/`, user info, query or fragment. `project` is the service project UUID in lowercase. `token_env` matches `[A-Z_][A-Z0-9_]*`.
+- `dynamic_skills` and `dynamic_references` need `[service]`. A dynamic skill ID is a slug and must not equal a skill ID (ignoring case). An `address` is `<repository UUID>/<item UUID>` in lowercase, without `@<ref>`. A reference `title` is non-empty without control characters.
 - `local-dir` needs `path` and takes no `token_env`.
 - `wiki-gateway` needs `token_env` (matching `[A-Z_][A-Z0-9_]*`) and takes no `path`. The variable may be unset: the token is optional.
 - Each skill must reference an existing source. A `wiki-gateway` skill's `ref` must be a UUID, and its `type` must be slugs joined by `/` (for example `skill` or `claude/hook`).

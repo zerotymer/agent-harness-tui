@@ -45,6 +45,9 @@ test("lists are optional; paths and service are read", () => {
   assert.deepEqual(c.service, { url: "https://s", tokenEnv: "S_TOKEN" });
   fails(doc(`"paths":{"instructions":null}`), "instructions");
   fails(doc(`"service":{"token_env":"lower"}`), "token_env");
+  fails(doc(`"service":{"project":"my-project"}`), "UUID");
+  const uuid = "0199A6C2-3F4E-7A10-8B2D-5C6E7F8A9B0C";
+  assert.equal(parse(doc(`"service":{"project":"${uuid}"}`)).service?.project, uuid.toLowerCase());
 });
 
 test("rejects bad envelopes", () => {

@@ -56,3 +56,18 @@ test("errors and output never show the token", () => {
   }
   assert.equal(Secret.from("  "), undefined);
 });
+
+test("gateway and service tokens are stored side by side", () => {
+  const d = tempDir();
+  saveToken(d, Secret.from(TOKEN)!);
+  saveToken(d, Secret.from("svc-9f2")!, "service");
+  assert.equal(loadToken(d)?.expose(), TOKEN);
+  assert.equal(loadToken(d, "service")?.expose(), "svc-9f2");
+  saveToken(d, Secret.from("tok-new")!);
+  assert.equal(loadToken(d, "service")?.expose(), "svc-9f2");
+  fs.writeFileSync(path.join(d, LOCAL_FILE), `schema_version = 1\n[other]\ntoken = "${TOKEN}"\n`);
+  assert.throws(
+    () => loadToken(d, "service"),
+    (e: Error) => !e.message.includes(TOKEN),
+  );
+});

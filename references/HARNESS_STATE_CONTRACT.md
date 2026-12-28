@@ -40,7 +40,7 @@ placement = "copy"              # copy | reference
 
 [service]                       # optional: content service (Stage 2 spec §7)
 url = "https://harness.example.internal"
-project = "my-project"
+project = "0199a6c2-3f4e-7a10-8b2d-5c6e7f8a9b0c"
 token_env = "HARNESS_SERVICE_TOKEN"  # variable name only, never a value
 
 [[dynamic_skills]]
@@ -80,7 +80,7 @@ id = "claude-code-hooks"        # a hook id from the project configuration; noth
 - `paths.instructions` is required. Managed paths must not duplicate (ignoring case) or nest inside each other.
 - `backlog.path` must be `agent.db`.
 - Agent, source, skill, dynamic skill and hook IDs must be unique. Dynamic reference paths must be unique. `hooks` is written only when it has entries.
-- `[service]`: `url` is `https://`, or `http://` to a loopback address only. `project` is a slug. `token_env` matches `[A-Z_][A-Z0-9_]*`.
+- `[service]`: `url` is `https://`, or `http://` to a loopback address only. `project` is the service project UUID (compared case-insensitively, stored lowercase). `token_env` matches `[A-Z_][A-Z0-9_]*`.
 - `dynamic_skills` and `dynamic_references` need `[service]`. A dynamic skill ID is a slug and must not equal a skill ID (ignoring case).
 - `local-dir` needs `path` and takes no `token_env`.
 - `wiki-gateway` needs `token_env` (matching `[A-Z_][A-Z0-9_]*`) and takes no `path`. The variable may be unset: the token is optional.

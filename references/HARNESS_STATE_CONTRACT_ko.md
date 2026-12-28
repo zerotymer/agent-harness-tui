@@ -40,7 +40,7 @@ placement = "copy"              # copy | reference
 
 [service]                       # 선택: 콘텐츠 서비스 (2단계 명세 §7)
 url = "https://harness.example.internal"
-project = "my-project"
+project = "0199a6c2-3f4e-7a10-8b2d-5c6e7f8a9b0c"
 token_env = "HARNESS_SERVICE_TOKEN"  # 변수 이름만, 값은 절대 저장하지 않음
 
 [[dynamic_skills]]
@@ -80,7 +80,7 @@ id = "claude-code-hooks"        # 프로젝트 구성의 훅 id. 아무것도 �
 - `paths.instructions`는 필수다. 관리 경로끼리 중복(대소문자 무시)되거나 중첩되면 안 된다.
 - `backlog.path`는 `agent.db`여야 한다.
 - 에이전트·소스·스킬·동적 스킬·훅 ID는 고유해야 한다. 동적 참조 문서 경로는 고유해야 한다. `hooks`는 항목이 있을 때만 쓴다.
-- `[service]`: `url`은 `https://`이며, 루프백 주소만 `http://`를 허용한다. `project`는 슬러그다. `token_env`는 `[A-Z_][A-Z0-9_]*` 형식이다.
+- `[service]`: `url`은 `https://`이며, 루프백 주소만 `http://`를 허용한다. `project`는 서비스 프로젝트 UUID다(대소문자 구분 없이 비교하고 소문자로 저장). `token_env`는 `[A-Z_][A-Z0-9_]*` 형식이다.
 - `dynamic_skills`와 `dynamic_references`에는 `[service]`가 있어야 한다. 동적 스킬 ID는 슬러그이며 스킬 ID와 같으면 안 된다(대소문자 무시).
 - `local-dir`에는 `path`가 필요하고 `token_env`는 쓸 수 없다.
 - `wiki-gateway`에는 `token_env`(형식 `[A-Z_][A-Z0-9_]*`)가 필요하고 `path`는 쓸 수 없다. 토큰은 선택 사항이므로 이 변수가 설정되지 않아도 된다.

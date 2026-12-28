@@ -16,7 +16,7 @@ The two files are never merged. The TUI only reads them and never downloads them
   "schema_version": 2,
   "catalog_version": "2026.11.24",
   "paths": { "instructions": "instructions", "artifacts": ".artifacts", "docs": "docs", "references": "references" },
-  "service": { "url": "https://harness.example.internal", "project": "my-project", "token_env": "HARNESS_SERVICE_TOKEN" },
+  "service": { "url": "https://harness.example.internal", "project": "0199a6c2-3f4e-7a10-8b2d-5c6e7f8a9b0c", "token_env": "HARNESS_SERVICE_TOKEN" },
   "agents": [],
   "skills": [],
   "wiki_skills": [],

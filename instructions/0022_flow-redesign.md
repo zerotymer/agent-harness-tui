@@ -63,10 +63,10 @@ TUI 플로우를 아래 순서로 재설계한다. 이 문서는 방향을 먼�
 | 이후 | 로컬 서버 방식 카탈로그와 프로젝트 동기화(아래) |
 
 ## 콘텐츠 서비스 (별도 프로젝트, 2026-11-23 결정)
-- Git으로 공유하지 않거나 실시간으로 받아야 하는 내용(dynamic skills, dynamic references)과 카탈로그 JSON은 별도 프로젝트인 콘텐츠 서비스가 제공한다.
+- Git으로 공유하지 않거나 실시간으로 받아야 하는 내용(dynamic skills, dynamic references)은 별도 프로젝트인 콘텐츠 서비스가 제공한다. (카탈로그 JSON 제공은 2026-12-28 폐기)
 - 인증은 프로젝트마다 open 또는 token이고, 토큰은 환경변수로 주입한다. 경량이며 프로젝트별 설정을 쓴다.
 - 설계 초안: `.output/harness-service/SPEC_DRAFT_ko.md` (로컬 전용, 사용자가 별도 프로그램으로 관리, 2026-11-24).
-- 이 저장소는 클라이언트만 맡는다: 서비스 연결 설정, dynamic skill 스텁, dynamic reference 목록, 카탈로그를 로컬 JSON이나 서비스에서 읽기.
+- 이 저장소는 클라이언트만 맡는다: 서비스 연결 설정, dynamic skill 스텁, dynamic reference 목록. 카탈로그는 로컬 JSON에서만 읽는다(2026-12-28 결정, 아래).
 
 ## 초기 구성 파일 (2026-11-23 결정)
 - `project.json`이 있으면 읽고, 없으면 `default.json`(기본 구성)을 읽는다.
@@ -94,6 +94,11 @@ TUI 플로우를 아래 순서로 재설계한다. 이 문서는 방향을 먼�
 
 ## 추가 결정 (2026-11-27)
 - 5번 중 docs 내려받기를 먼저 한다 → 0028. skills 갱신은 공식 `npx skills` 문서 확인 후, dynamic skills는 콘텐츠 서비스 계약 후
+
+## 추가 결정 (2026-12-28)
+- 서비스 명세가 v2로 확정됐다(`zerotymer/harness-contents` `references/SPEC.md`). v2는 카탈로그 JSON을 폐기했으므로 서비스에서 카탈로그를 읽는 작업은 뺀다
+- 서비스 항목 종류 중 `guidance`(동적 지침)는 2단계 범위 밖으로 둔다
+- dynamic skills·references 클라이언트 → 0030. 에이전트 MCP 설정 등록은 공식 문서 확인 후 별도 지시서
 
 ## 남은 확인 사항
 - ~~skills 자동 업데이트의 시점과 방법~~ → 2026-11-27 공식 문서(skills CLI 1.9.0) 확인, 검증 화면의 확인 후 수동 실행(`npx skills update -p`)으로 결정 → 0029. 자동·예약 실행 없음

@@ -63,7 +63,7 @@ Keys: ↑↓ move, Space toggles, Enter goes to the next step (on steps 1 and 3 
 | `.claude/skills/<id>/`, `.agents/skills/<id>/` | Skill copies for agents set to copy placement | Ignore (regenerated) |
 | `harness.toml`, `harness.lock.json` | Shared settings and resolved imports | Track |
 | `.harness/state.json`, `.harness/backups/` | Local applied state and backups | Ignore |
-| `.harness/local.toml` | Optional gateway token (owner-only permissions on Unix) | Ignore |
+| `.harness/local.toml` | Optional gateway and content-service tokens (owner-only permissions on Unix) | Ignore |
 | `.artifacts/` (configurable, optional) | Temporary artifacts for talking with the user, not shared; never read back as input. On Windows a new one whose name starts with `.` is also marked hidden; a failure is only reported | Ignore |
 | `.gitignore` | A managed block with the ignore rules above; your other rules are kept | Track |
 
@@ -116,6 +116,17 @@ npx skills add <source> [-s <skill>]
 - Entries for other installers (for example `claude plugin`) only show their command for you to run.
 
 Checked with skills CLI 1.9.0 (2026-11-23): `npx skills add anthropics/skills@<commit-sha> -s pdf` in an empty project installed `.agents/skills/pdf`, linked it into `.claude/skills/pdf`, and recorded the commit in `skills-lock.json`. That run was inside a coding agent, where the CLI does not prompt; the interactive prompts in a normal terminal still need a manual check.
+
+## Dynamic skills and references (content service)
+
+[동적 콘텐츠] (dynamic content) on the skills step connects to the content service ([harness-contents](https://github.com/zerotymer/harness-contents), REST API v1). It is also available from [스킬 추가] (add skills) on an initialized project.
+
+- **Connection:** enter the service URL (`https://`, or `http://` to `localhost`, `127.0.0.0/8` or `::1`), the service project UUID and the name of the token variable (default `HARNESS_SERVICE_TOKEN`). The initial values come from `harness.toml`, else from `service` in `project.json`. The project token is issued by the service's web UI. The token variable wins over a typed token, which wins over the token saved in `.harness/local.toml`; a typed token is saved there after a successful apply. The token is never drawn on screen or written to tracked files.
+- **Connection test:** Enter on a field or on [연결 시험·목록 불러오기] (test and list) checks `GET /health`, then lists the project's skills and references. The screen shows connected, unauthorized, unreachable or incompatible version. Supported service versions are `>=0.1.0 <0.2.0`. The service answers a wrong token and an unknown project with the same 404, so "unauthorized" means either. Listing again clears this session's picks.
+- **Dynamic skills:** Space cycles an entry between picked (tracked by Git), picked (not tracked) and not picked. On apply each picked skill gets a stub `SKILL.md` in every configured agent's skills directory (for example `.claude/skills/<name>/SKILL.md`). The stub has the service's `name` and `description` and the item address, and tells the agent to read the current body from the service each time and to tell you if that fails. The body is never downloaded or stored. Untracked stubs are added to the managed `.gitignore` block. A name that matches another skill is a conflict and cannot be picked, a service skill whose name is not a slug is unavailable, and an existing skills directory the tool did not create is a conflict in the preview.
+- **Dynamic references:** a picked reference is listed by alias and address in the guidance block's "Content service" section, which also tells agents how to read items with the token from the token variable.
+- `harness.toml` records `[service]`, `dynamic_skills` and `dynamic_references`. Addresses carry no `@<ref>`, so agents always read the latest revision. Checking an initialized project makes no service request, and recorded stubs are not rewritten.
+- The TUI does not register the service in the agents' MCP settings yet. To use the service's MCP tools, register `<URL>/mcp` (Streamable HTTP, `Authorization: Bearer <token>`) in the agent's settings yourself.
 
 ## Running again
 

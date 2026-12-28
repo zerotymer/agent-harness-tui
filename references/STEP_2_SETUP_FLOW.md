@@ -151,16 +151,17 @@ The `agent.db` rules from the Stage 1 spec §2 do not change.
 
 Dynamic content lives only in the content service. The project holds only stubs and lists. Agents read the body every time they use it.
 
-- **Connection settings:** `harness.toml` `[service]` holds `url`, `project` and `token_env`, shared through Git. `project.json` may give initial values.
+- **Service contract (checked 2026-12-28):** harness-contents `references/SPEC.md` v2, §6-1 REST API v1, against service v0.1.0. The TUI reads only: `GET /health` (`{ "status": "ok", "version" }`), `GET /v1/projects/{project}/items?kind=skill|reference` (`repository_id`, `item_id`, `aliases`) and, per skill, `GET /v1/repos/{repo}/items/{item}` (frontmatter `name` and `description` in `attributes`). It never reads file bodies. Requests send an explicit `User-Agent` and time out after 10 seconds. Supported service versions: `>=0.1.0 <0.2.0`, checked again on each service release.
+- **Connection settings:** `harness.toml` `[service]` holds `url`, `project` (the service project UUID) and `token_env`, shared through Git. `project.json` may give initial values. `[service]` is written only once the service is used: a successful connection test or a pick.
 - **Token:** the variable named by `token_env` is used first, then `.harness/local.toml` `[service] token`. The token is never shown on screen, in previews or in logs, and never written to a tracked file.
 - **URL rule:** `https://` is required, except `http://` to a loopback address (`localhost`, `127.0.0.0/8`, `::1`).
-- **Connection screen:** edit the URL, the project ID and the token, then run a connection test. It checks health first, then authorized access. Show connected, unauthorized, unreachable and incompatible version as separate states.
-- **Service contract:** the endpoints, the MCP tool names and the response formats belong to the content service project. Implement them from that project's published contract; never guess them. The TUI needs these operations: health and contract version, list dynamic skills (name, description), and list dynamic references (path, title).
-- **Dynamic skill stub:** for each selected dynamic skill and each selected agent, the TUI writes `SKILL.md` into the agent's skills directory. The frontmatter `name` and `description` come from the service list. The body tells the agent to read the current body from the service (MCP or REST) before following it, and to report a failure to the user instead of guessing. The stub holds no body content. It is recorded as a deployment.
-- **Untracked stubs:** when a skill's name or description must not be shared, the user can mark it untracked. Its stubs are then added to the managed `.gitignore` block.
-- **Dynamic references:** the guidance block lists the selected references and how to read them. No body is stored.
-- **Name conflicts:** a dynamic skill with the same name (ignoring case) as a static skill or a harness-deployed skill is a conflict. Neither is deployed until the user picks one.
-- **MCP registration:** the connection screen registers the service as an MCP server in each selected agent's project MCP configuration (for example Claude Code `.mcp.json`). The token is written only as an environment variable reference, never as a value. In JSON files the tool owns only its own server entry, recorded in state, and a user change to that entry is a conflict. The file formats are verified against official documentation before implementation. An agent whose format is not verified shows manual instructions instead.
+- **Connection screen:** opened with [동적 콘텐츠] on the skills step. Edit the URL, the project UUID, the token variable name and the token, then run a connection test. It checks health first, then authorized access. Show connected, unauthorized, unreachable and incompatible version as separate states. The service answers an invalid token and an unknown project with the same `404`, so "unauthorized" covers both, and listing a project always needs its token. Listing again clears the session's picks.
+- **Addresses:** an item is identified by `<repository UUID>/<item UUID>`. The TUI records it without `@<ref>`, so agents always read the latest revision. Aliases are only shown, never used as identifiers.
+- **Dynamic skill stub:** for each selected dynamic skill and each selected agent, the TUI writes `SKILL.md` into the agent's skills directory. The frontmatter `name` and `description` come from the service list. The body tells the agent to read the current body from the service (MCP or REST) before following it, and to report a failure to the user instead of guessing. The stub holds no body content. It is recorded as a deployment. Only stubs picked in the current session are planned: recorded stubs are left alone, so checking an initialized project needs no service access.
+- **Untracked stubs:** when a skill's description must not be shared, the user can mark it untracked (Space cycles tracked → untracked → not picked). Its stubs are then added to the managed `.gitignore` block, and guidance never lists dynamic skill names. The name is still recorded in `harness.toml`.
+- **Dynamic references:** the guidance block lists the selected references (alias and address) and how to read them. No body is stored.
+- **Name conflicts:** a dynamic skill with the same name (ignoring case) as a static skill, a harness-deployed skill or another dynamic skill is a conflict and cannot be picked. An existing agent skill directory the tool did not deploy is a conflict in the preview. A service skill whose `name` is not a slug is unavailable.
+- **MCP registration (deferred, follow-up instruction):** the connection screen will register the service as an MCP server in each selected agent's project MCP configuration (for example Claude Code `.mcp.json`). The token is written only as an environment variable reference, never as a value. In JSON files the tool owns only its own server entry, recorded in state, and a user change to that entry is a conflict. The file formats are verified against official documentation before implementation. Until then, the connection screen shows manual instructions (`<URL>/mcp`, Streamable HTTP, Bearer token).
 - **No cache:** the TUI never writes dynamic bodies to disk. If the service is unreachable during setup, the lists show as unavailable and existing stubs are left unchanged.
 
 ## 8. TUI
@@ -180,7 +181,7 @@ Dynamic content lives only in the content service. The project holds only stubs 
 - Guidance files follow each agent entry and keep user text.
 - Skills: the Stage 2 (0021) install tests still pass. The update action runs only after confirmation.
 - Documents: an `sha256` mismatch is not saved, and an existing different file is not overwritten.
-- Dynamic content: tokens are never displayed or written to tracked files. Stubs contain no body. A name conflict blocks deployment. An untracked stub is ignored by Git. MCP registration writes only an environment variable reference. Tests use a stub service.
+- Dynamic content: tokens are never displayed or written to tracked files. Stubs contain no body. A name conflict blocks deployment. An untracked stub is ignored by Git. MCP registration (follow-up instruction) writes only an environment variable reference. Checking an initialized project makes no service request. Tests use a stub service.
 - English and Korean documents stay equivalent.
 
 ## Deliverables
@@ -191,4 +192,4 @@ The application changes, `catalog/default.json`, focused tests, bilingual usage 
 
 - ~~The skills CLI update command and its scope.~~ Verified 2026-11-27 (skills CLI 1.9.0): `skills update [-g|-p] [-y] [skills...]`, `skills check`.
 - The project MCP configuration format for each agent.
-- The content service contract v1, from the service project.
+- ~~The content service contract v1, from the service project~~ checked 2026-12-28 (harness-contents `SPEC.md` v2, service v0.1.0): see §7.

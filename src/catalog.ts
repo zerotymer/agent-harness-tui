@@ -389,7 +389,10 @@ function serviceInit(v: unknown): ServiceInit {
   const project = str(o, "project", "service", true);
   const tokenEnv = str(o, "token_env", "service", true);
   if (url !== undefined) out.url = url;
-  if (project !== undefined) out.project = project;
+  if (project !== undefined) {
+    if (!isUuid(project)) throw new Shape("service: `project` must be the service project UUID");
+    out.project = project.toLowerCase();
+  }
   if (tokenEnv !== undefined) {
     if (!isEnvName(tokenEnv)) throw new Shape("service: `token_env` must match `[A-Z_][A-Z0-9_]*`");
     out.tokenEnv = tokenEnv;

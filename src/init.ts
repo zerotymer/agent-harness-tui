@@ -4,7 +4,7 @@
 
 import fs from "node:fs";
 import * as apply from "./apply.js";
-import { type AgentEntry, builtinAgents, type HookEntry } from "./catalog.js";
+import { type AgentEntry, builtinAgents, type HookEntry, knownAgents } from "./catalog.js";
 import {
   CONFIG_FILE,
   configLayout,
@@ -32,6 +32,7 @@ import {
   validateLayout,
 } from "./paths.js";
 import * as placement from "./placement.js";
+import * as service from "./service.js";
 import { importItems, lockWith, type Package } from "./sources.js";
 
 /** Existing files in the project. `config` is undefined before the first init. */
@@ -85,6 +86,7 @@ export async function prepare(
   agents: AgentEntry[] = builtinAgents(),
   hooks: HookEntry[] = [],
   downloads: Downloaded[] = [],
+  stubs: service.Stub[] = [],
 ): Promise<Prepared> {
   validate(HARNESS_CONFIG, config);
   const errs = validateLayout(configLayout(config), root);
@@ -133,7 +135,13 @@ export async function prepare(
 
   const placed = placement.planPlacement(root, config, lock, loaded.state, imported, agents);
   desired.push(...placed.desired);
-  const copies = placement.ignorePaths(config, lock, agents);
+  const dynamic = planStubs(root, config, lock, loaded.state, stubs, agents);
+  desired.push(...dynamic.desired);
+  placed.deployments.push(...dynamic.deployments);
+  const copies = [
+    ...placement.ignorePaths(config, lock, agents),
+    ...untrackedStubs(config, agents),
+  ];
   desired.push(gitignore.desired(root, config, copies));
   desired.push(apply.fileItem(RelPath.unchecked(CONFIG_FILE), toText(HARNESS_CONFIG, config)));
   desired.push(apply.fileItem(RelPath.unchecked(LOCK_FILE), toText(HARNESS_LOCK, lock)));
@@ -148,6 +156,73 @@ export async function prepare(
     git: gitignore.gitReport(root, config, copies, "git", agents),
     warnings: placed.warnings,
   };
+}
+
+/**
+ * Stub `SKILL.md` per new dynamic skill and known agent (Stage 2 spec §7).
+ * Only stubs picked in this session are planned: recorded stubs are left
+ * alone, so checking an initialized project needs no service access. An
+ * existing directory the tool did not deploy is a conflict.
+ */
+function planStubs(
+  root: ProjectRoot,
+  config: HarnessConfig,
+  lock: HarnessLock,
+  state: HarnessState,
+  stubs: service.Stub[],
+  agents: AgentEntry[],
+): { desired: apply.Desired[]; deployments: HarnessState["deployments"] } {
+  const out = { desired: [] as apply.Desired[], deployments: [] as HarnessState["deployments"] };
+  const s = config.service;
+  if (stubs.length === 0) return out;
+  if (!s) throw new Error("동적 스킬에는 서비스 설정이 필요합니다.");
+  for (const stub of stubs) {
+    const same = lock.skills.find((k) => k.id.toLowerCase() === stub.name.toLowerCase());
+    if (same)
+      throw new Error(`동적 스킬 \`${stub.name}\`이 하네스 스킬 \`${same.id}\`과 이름이 같습니다.`);
+    if (!config.dynamicSkills?.some((d) => d.id === stub.name && d.address === stub.address)) {
+      throw new Error(`동적 스킬 \`${stub.name}\`이 harness.toml에 없습니다.`);
+    }
+    const text = service.stubText(stub, s.url, s.tokenEnv);
+    for (const [a, entry] of knownAgents(config.agents, agents)) {
+      const dir = entry.skillsDir.join(stub.name);
+      const target = dir.join("SKILL.md");
+      const deployed = state.deployments.some((d) => d.agent === a.id && d.target.equals(target));
+      if (!deployed && fs.existsSync(root.abs(dir))) {
+        out.desired.push({
+          path: target,
+          content: Buffer.alloc(0),
+          ownership: {
+            kind: "unresolvable",
+            reason: `\`${dir}/\` already exists and was not deployed by this tool`,
+          },
+        });
+        continue;
+      }
+      out.desired.push(apply.fileItem(target, text));
+      out.deployments.push({
+        skill: stub.name,
+        agent: a.id,
+        placement: "copy",
+        target,
+        hash: apply.sha256(text),
+      });
+    }
+  }
+  return out;
+}
+
+/** Stub directories of untracked dynamic skills, for the `.gitignore` block. */
+function untrackedStubs(config: HarnessConfig, agents: AgentEntry[]): RelPath[] {
+  const out: RelPath[] = [];
+  for (const d of config.dynamicSkills ?? []) {
+    if (d.track) continue;
+    for (const [, entry] of knownAgents(config.agents, agents)) {
+      const p = entry.skillsDir.join(d.id);
+      if (!out.some((o) => o.equals(p))) out.push(p);
+    }
+  }
+  return out;
 }
 
 /** Applies a prepared plan, then tries to hide the output directory. Throws `ApplyError`. */

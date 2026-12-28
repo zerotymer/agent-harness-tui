@@ -288,3 +288,46 @@ test("page type allows slug segments", () => {
     assert.ok(!isPageType(bad), bad);
   }
 });
+
+const SERVICE = `
+[service]
+url = "https://hcs.example"
+project = "0199a6c2-3f4e-7a10-8b2d-5c6e7f8a9b0c"
+token_env = "HARNESS_SERVICE_TOKEN"
+
+[[dynamic_skills]]
+id = "team-release"
+address = "0199a6c2-0000-7000-8000-000000000001/0199a6c2-0000-7000-8000-00000000000a"
+track = false
+
+[[dynamic_references]]
+address = "0199a6c2-0000-7000-8000-000000000001/0199a6c2-0000-7000-8000-00000000000d"
+title = "deploy runbook"
+`;
+
+test("content service and dynamic entries round-trip; omitted when absent", () => {
+  const c = fromText(HARNESS_CONFIG, CONFIG + SERVICE);
+  assert.equal(c.service?.tokenEnv, "HARNESS_SERVICE_TOKEN");
+  assert.equal(c.dynamicSkills?.[0]?.track, false);
+  assert.equal(c.dynamicReferences?.[0]?.title, "deploy runbook");
+  assert.deepEqual(fromText(HARNESS_CONFIG, toText(HARNESS_CONFIG, c)), c);
+  const plain = toText(HARNESS_CONFIG, fromText(HARNESS_CONFIG, CONFIG));
+  assert.ok(!/service|dynamic/.test(plain));
+});
+
+test("validates the content service and dynamic entries", () => {
+  const text = CONFIG + SERVICE;
+  const bad = (from: string, to: string, re: RegExp) =>
+    assert.match(invalid(text.replace(from, to)).join("; "), re, to);
+  bad('url = "https://hcs.example"', 'url = "http://hcs.example"', /service\.url/);
+  bad('url = "https://hcs.example"', 'url = "https://hcs.example/"', /service\.url/);
+  bad('project = "0199a6c2-3f4e', 'project = "0199A6C2-3F4E', /service\.project/);
+  bad('token_env = "HARNESS_SERVICE_TOKEN"', 'token_env = "hcs_abc"', /token_env/);
+  bad('id = "team-release"', 'id = "Wiki-Skill-Import"', /same name as a skill/);
+  bad("00000000000a", "00000000000a@3", /address/);
+  bad('title = "deploy runbook"', 'title = ""', /title/);
+  assert.match(
+    invalid(`${CONFIG}${SERVICE.slice(SERVICE.indexOf("[[dynamic_skills]]"))}`).join("; "),
+    /need \[service\]/,
+  );
+});

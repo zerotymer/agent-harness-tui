@@ -217,6 +217,33 @@ export function render(
   }
   push("");
 
+  const service = config.service;
+  if (service) {
+    // Dynamic skill names are not listed: an untracked stub's name must stay out of tracked files.
+    push("### Content service", "### 콘텐츠 서비스");
+    push("");
+    push(
+      `- Dynamic skills and references live only on the content service \`${service.url}\` (project \`${service.project}\`). Their bodies are never stored in this repository; read them each time they are used.`,
+      `- 동적 스킬과 동적 참조 문서는 콘텐츠 서비스 \`${service.url}\`(프로젝트 \`${service.project}\`)에만 있다. 본문은 이 저장소에 저장하지 않으며, 쓸 때마다 읽는다.`,
+    );
+    push(
+      `- Read an item at address \`<repository UUID>/<item UUID>\` with \`GET ${service.url}/v1/repos/<repository UUID>/items/<item UUID>\` (file list) and \`.../files/<path>\` (body), sending \`Authorization: Bearer <token>\` with the token from the \`${service.tokenEnv}\` environment variable. Never write the token into a file.`,
+      `- 주소 \`<repository UUID>/<item UUID>\`의 항목은 \`GET ${service.url}/v1/repos/<repository UUID>/items/<item UUID>\`(파일 목록)와 \`.../files/<path>\`(본문)로 읽는다. \`Authorization: Bearer <token>\` 헤더에 \`${service.tokenEnv}\` 환경변수의 토큰을 넣는다. 토큰을 파일에 쓰지 않는다.`,
+    );
+    push(
+      "- A dynamic skill's `SKILL.md` in the agent skill directory is a stub with its address. If a body cannot be read, do not guess: tell the user.",
+      "- 에이전트 스킬 디렉터리의 동적 스킬 `SKILL.md`는 주소만 담은 스텁이다. 본문을 읽지 못하면 추측하지 말고 사용자에게 알린다.",
+    );
+    const refs = config.dynamicReferences ?? [];
+    if (refs.length > 0) {
+      push("");
+      push("| Reference | Address |", "| 참조 문서 | 주소 |");
+      push("| --- | --- |");
+      for (const r of refs) lines.push(`| ${r.title.replaceAll("|", "\\|")} | \`${r.address}\` |`);
+    }
+    push("");
+  }
+
   if (config.hooks?.length) {
     push("### Hooks (reference)", "### 훅(참고)");
     push("");

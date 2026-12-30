@@ -76,4 +76,4 @@
 - [x] 테스트 포함 (build·lint·test 통과)
 - [x] 영/한 문서 동시 수정 (`STEP_2_SETUP_FLOW*`, `HARNESS_STATE_CONTRACT*`, `USAGE*`)
 - [x] 가드레일 준수 확인 (소유·미수정 파일만 삭제, 관리 블록만 수정, 성공 후에만 상태 기록)
-- [ ] 브랜치에서 작업 후 PR 준비 (main 직접 push 금지)
+- [x] 브랜치에서 작업 후 PR 준비 (main 직접 push 금지, PR #54)

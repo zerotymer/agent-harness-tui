@@ -41,7 +41,9 @@ export type Ownership =
   /** Created only when missing, never changed, never owned (e.g. an empty `completed.log`). */
   | { kind: "create-only" }
   /** The caller could not build safe content; always a conflict, never written. */
-  | { kind: "unresolvable"; reason: string };
+  | { kind: "unresolvable"; reason: string }
+  /** A file the tool owns and wants gone; deleted only while its hash is `hash`. */
+  | { kind: "remove"; hash: string };
 
 /** One file the caller wants to exist with `content`. */
 export interface Desired {
@@ -62,14 +64,21 @@ export const createOnly = (p: RelPath, content: string | Buffer): Desired => ({
   ownership: { kind: "create-only" },
 });
 
+/** Deletes `p` if it still has the recorded `hash`, and forgets its ownership and deployment. */
+export const removeItem = (p: RelPath, hash: string): Desired => ({
+  path: p,
+  content: Buffer.alloc(0),
+  ownership: { kind: "remove", hash },
+});
+
 const blockId = (d: Desired) => (d.ownership.kind === "block" ? d.ownership.id : undefined);
 
 /** `preserve`: exists and is left alone by design (create-only). */
 export type Action =
-  | { kind: "create" | "update" | "unchanged" | "preserve" }
+  | { kind: "create" | "update" | "delete" | "unchanged" | "preserve" }
   | { kind: "conflict"; reason: string };
 
-const writes = (a: Action) => a.kind === "create" || a.kind === "update";
+const writes = (a: Action) => a.kind === "create" || a.kind === "update" || a.kind === "delete";
 
 export interface PlanItem {
   desired: Desired;
@@ -158,6 +167,12 @@ export function plan(
 export function classify(state: HarnessState, d: Desired, current: Buffer | undefined): Action {
   const o = d.ownership;
   if (o.kind === "unresolvable") return { kind: "conflict", reason: o.reason };
+  if (o.kind === "remove") {
+    if (current === undefined) return { kind: "unchanged" };
+    return sha256(current) === o.hash
+      ? { kind: "delete" }
+      : { kind: "conflict", reason: "modified since the last apply; not deleted" };
+  }
   if (current === undefined) return { kind: "create" };
   if (o.kind === "create-only") return { kind: "preserve" };
   const id = blockId(d);
@@ -186,6 +201,7 @@ export interface ApplyReport {
   applyId?: string;
   created: string[];
   updated: string[];
+  deleted: string[];
   unchanged: string[];
   preserved: string[];
   /** Set when applying failed; nothing was recorded as success. */
@@ -245,6 +261,7 @@ export function apply(
   const report: ApplyReport = {
     created: [],
     updated: [],
+    deleted: [],
     unchanged: [],
     preserved: [],
     restored: [],
@@ -271,7 +288,8 @@ export function apply(
     try {
       for (const [dir, exists] of p.dirs) if (!exists) tx.mkdir(dir);
       for (const i of p.items) {
-        if (writes(i.action)) tx.write(i.desired.path, i.desired.content, i.existed);
+        if (i.action.kind === "delete") tx.remove(i.desired.path);
+        else if (writes(i.action)) tx.write(i.desired.path, i.desired.content, i.existed);
       }
       // Success is recorded last, inside the same recoverable sequence.
       const stateRel = RelPath.parse(STATE_FILE);
@@ -285,6 +303,7 @@ export function apply(
     const lists = {
       create: report.created,
       update: report.updated,
+      delete: report.deleted,
       unchanged: report.unchanged,
       preserve: report.preserved,
     } as const;
@@ -301,6 +320,11 @@ export function apply(
 /** Records the owned hash for file/block items (adopting identical files). */
 function recordOwnership(state: HarnessState, d: Desired): void {
   const o = d.ownership;
+  if (o.kind === "remove") {
+    state.managed = state.managed.filter((m) => !(m.path.equals(d.path) && m.block === undefined));
+    state.deployments = state.deployments.filter((x) => !x.target.equals(d.path));
+    return;
+  }
   if (o.kind === "create-only" || o.kind === "unresolvable") return;
   const hash = o.kind === "file" ? sha256(d.content) : o.newHash;
   const block = blockId(d);
@@ -318,6 +342,7 @@ class Tx {
   /** [path, had a previous version backed up] */
   private readonly written: [RelPath, boolean][] = [];
   private readonly madeDirs: string[] = [];
+  private readonly removedDirs: string[] = [];
 
   constructor(
     private readonly root: ProjectRoot,
@@ -354,6 +379,27 @@ class Tx {
     atomicWrite(abs, content);
   }
 
+  /**
+   * Backs up and deletes `rel`, then its parent directory if that is now
+   * empty (a skill directory holding only the deleted file).
+   */
+  // ponytail: parent only, never further up; callers delete files that sit in their own directory.
+  remove(rel: RelPath): void {
+    const n = this.writes++;
+    if (this.failAt === n) throw new Error(`injected failure at write ${n}`);
+    const abs = this.root.abs(rel);
+    const backup = this.root.abs(this.backup(rel));
+    fs.mkdirSync(path.dirname(backup), { recursive: true });
+    fs.copyFileSync(abs, backup);
+    this.written.push([rel, true]);
+    fs.rmSync(abs);
+    const dir = path.dirname(abs);
+    if (dir !== this.root.path && fs.readdirSync(dir).length === 0) {
+      fs.rmdirSync(dir);
+      this.removedDirs.push(dir);
+    }
+  }
+
   private backup(rel: RelPath): RelPath {
     const b = backupPath(this.applyId, rel);
     if (!b) throw new Error(`invalid apply id ${this.applyId}`);
@@ -364,6 +410,7 @@ class Tx {
   rollback(): [string[], string[]] {
     const restored: string[] = [];
     const residual: string[] = [];
+    for (const dir of this.removedDirs) fs.mkdirSync(dir, { recursive: true });
     for (const [rel, existed] of [...this.written].reverse()) {
       const abs = this.root.abs(rel);
       try {

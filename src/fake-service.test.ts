@@ -48,12 +48,14 @@ export interface Fake {
   /** Request paths, with the headers each carried. */
   requests: { path: string; auth: string | undefined; agent: string | undefined }[];
   version: string;
+  /** Item IDs left out of listings, as if deleted from the service. */
+  hidden: Set<string>;
   close(): Promise<void>;
 }
 
 /** Listens on 127.0.0.1. A request without `TOKEN` gets the uniform 404, like the service. */
 export async function fakeService(version = "0.1.0"): Promise<Fake> {
-  const fake = { requests: [], version } as unknown as Fake;
+  const fake = { requests: [], version, hidden: new Set<string>() } as unknown as Fake;
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
     fake.requests.push({
@@ -67,15 +69,17 @@ export async function fakeService(version = "0.1.0"): Promise<Fake> {
     if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(404, { code: "not_found" });
     if (url.pathname === `/v1/projects/${PROJECT}/items`) {
       const kind = url.searchParams.get("kind");
-      const items = ITEMS.filter((i) => !kind || i.kind === kind).map((i) => ({
-        address: `${REPO}/${i.id}`,
-        repository_id: REPO,
-        item_id: i.id,
-        kind: i.kind,
-        rev: 1,
-        version: null,
-        aliases: i.aliases,
-      }));
+      const items = ITEMS.filter((i) => (!kind || i.kind === kind) && !fake.hidden.has(i.id)).map(
+        (i) => ({
+          address: `${REPO}/${i.id}`,
+          repository_id: REPO,
+          item_id: i.id,
+          kind: i.kind,
+          rev: 1,
+          version: null,
+          aliases: i.aliases,
+        }),
+      );
       return send(200, { items });
     }
     const m = url.pathname.match(/^\/v1\/repos\/([^/]+)\/items\/([^/]+)(\/files\/.*)?$/);

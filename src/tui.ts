@@ -9,7 +9,7 @@
 
 import fs from "node:fs";
 import { type Detection, detectAll, installRequest } from "./agents.js";
-import { type ApplyReport, conflicts, hasWrites, preview } from "./apply.js";
+import { type ApplyReport, conflicts, hasWrites, preview, sha256 } from "./apply.js";
 import * as catalog from "./catalog.js";
 import { type AgentEntry, agentTitle, display, SKILLS_CLI, type SkillsEntry } from "./catalog.js";
 import {
@@ -229,6 +229,8 @@ export class Wizard {
   dynSkillPicks = new Map<string, boolean>();
   /** Picked dynamic reference addresses. */
   dynRefPicks: string[] = [];
+  /** Recorded dynamic skill and reference addresses picked for removal (0031). */
+  dynRemove = new Set<string>();
   /** Overridable for tests. */
   fetchService: service.Fetch = fetch;
   env: NodeJS.ProcessEnv = process.env;
@@ -996,6 +998,7 @@ export class Wizard {
     this.docPicks = [];
     this.dynSkillPicks.clear();
     this.dynRefPicks = [];
+    this.dynRemove.clear();
     this.listing = undefined;
     this.refreshing = false;
     this.prepared = this.checked;
@@ -1007,10 +1010,63 @@ export class Wizard {
 
   // ------------------------------------------------- content service (0030)
 
-  /** Listed skills, then listed references. */
+  /** Listed skills, then recorded skills the listing lacks (shown without a connection). */
+  dynSkills(): service.SkillItem[] {
+    const listed = this.listing?.skills ?? [];
+    const recorded = (this.recordedService()?.dynamicSkills ?? [])
+      .filter((d) => !listed.some((x) => x.address === d.address))
+      .map((d) => ({ address: d.address, label: d.id, name: d.id, description: "" }));
+    return [...listed, ...recorded];
+  }
+
+  /** Listed references, then recorded references the listing lacks. */
+  dynRefs(): service.Item[] {
+    const listed = this.listing?.references ?? [];
+    const recorded = (this.recordedService()?.dynamicReferences ?? [])
+      .filter((d) => !listed.some((x) => x.address === d.address))
+      .map((d) => ({ address: d.address, label: d.title }));
+    return [...listed, ...recorded];
+  }
+
+  /** Skills, then references: the rows of the dynamic screen. */
   dynItems(): (service.SkillItem | service.Item)[] {
+    return [...this.dynSkills(), ...this.dynRefs()];
+  }
+
+  /**
+   * Recorded stubs of dynamic skill `id`: "modified" if any differs from its
+   * recorded hash, "missing" if none is left.
+   */
+  private stubCheck(id: string): "ok" | "missing" | "modified" {
+    const deps = this.loaded.ok
+      ? this.loaded.value.state.deployments.filter((d) => d.skill === id && d.hash)
+      : [];
+    let left = 0;
+    for (const d of deps) {
+      const abs = this.root.abs(d.target);
+      const st = fs.statSync(abs, { throwIfNoEntry: false });
+      if (!st) continue;
+      if (!st.isFile() || sha256(fs.readFileSync(abs)) !== d.hash) return "modified";
+      left++;
+    }
+    return left > 0 ? "ok" : "missing";
+  }
+
+  /** State of a recorded item; "제거 선택" once picked for removal. */
+  private recordedState(item: service.SkillItem | service.Item, label: string): string {
+    if (this.dynRemove.has(item.address)) return "제거 선택";
+    const notes = [label];
+    if ("name" in item) {
+      const stub = this.stubCheck(item.name);
+      if (stub === "modified") return "수정됨";
+      if (stub === "missing") notes.push("스텁 없음");
+    }
     const l = this.listing;
-    return l ? [...l.skills, ...l.references] : [];
+    const listed = [...(l?.skills ?? []), ...(l?.references ?? [])];
+    if (l?.status.kind === "connected" && !listed.some((x) => x.address === item.address)) {
+      notes.push("서비스에 없음");
+    }
+    return notes.join("·");
   }
 
   /**
@@ -1064,7 +1120,8 @@ export class Wizard {
     const base = this.recordedService();
     if ("name" in item) {
       if (item.blocked) return "사용 불가";
-      if (base?.dynamicSkills?.some((d) => d.address === item.address)) return "배치됨";
+      if (base?.dynamicSkills?.some((d) => d.address === item.address))
+        return this.recordedState(item, "배치됨");
       const pick = this.dynSkillPicks.get(item.address);
       if (pick !== undefined) return pick ? "선택(Git 추적)" : "선택(Git 추적 안 함)";
       const name = item.name.toLowerCase();
@@ -1079,18 +1136,31 @@ export class Wizard {
       if (taken.some((t) => t.toLowerCase() === name)) return "충돌";
       return "선택 가능";
     }
-    if (base?.dynamicReferences?.some((d) => d.address === item.address)) return "기록됨";
+    if (base?.dynamicReferences?.some((d) => d.address === item.address))
+      return this.recordedState(item, "기록됨");
     return this.dynRefPicks.includes(item.address) ? "선택" : "선택 가능";
   }
 
-  /** Skills cycle: not picked → tracked → untracked → not picked. */
+  /**
+   * Skills cycle: not picked → tracked → untracked → not picked. Recorded
+   * items toggle removal; modified stubs are never removed.
+   */
   private toggleDynamic(i: number) {
     const item = this.dynItems()[i];
     if (!item) return;
     const state = this.dynState(item);
+    if (state === "제거 선택") {
+      this.dynRemove.delete(item.address);
+      return;
+    }
+    if (state.startsWith("배치됨") || state.startsWith("기록됨")) {
+      this.dynRemove.add(item.address);
+      return;
+    }
     if ("name" in item) {
       if (state === "사용 불가") this.message = `\`${item.label}\`: ${item.blocked}.`;
-      else if (state === "배치됨") this.message = `\`${item.name}\`은 이미 배치했습니다.`;
+      else if (state === "수정됨")
+        this.message = `\`${item.name}\` 스텁이 배치 후 수정되어 제거하지 않습니다. 직접 정리하세요.`;
       else if (state === "충돌")
         this.message = `\`${item.name}\`은 다른 스킬과 이름이 같아 배치하지 않습니다.`;
       else if (state === "선택 가능") this.dynSkillPicks.set(item.address, true);
@@ -1098,12 +1168,10 @@ export class Wizard {
       else this.dynSkillPicks.delete(item.address);
       return;
     }
-    if (state === "기록됨") this.message = `\`${item.label}\`은 이미 기록했습니다.`;
-    else
-      this.dynRefPicks =
-        state === "선택"
-          ? this.dynRefPicks.filter((a) => a !== item.address)
-          : [...this.dynRefPicks, item.address];
+    this.dynRefPicks =
+      state === "선택"
+        ? this.dynRefPicks.filter((a) => a !== item.address)
+        : [...this.dynRefPicks, item.address];
   }
 
   /** Stubs to place in this apply. */
@@ -1113,10 +1181,12 @@ export class Wizard {
       .map((x) => ({ name: x.name, description: x.description, address: x.address }));
   }
 
-  /** `[service]` and dynamic lists: the recorded ones plus this session's picks. */
+  /** `[service]` and dynamic lists: the recorded ones, minus removals, plus this session's picks. */
   private withDynamic(c: HarnessConfig, base: HarnessConfig | undefined): HarnessConfig {
+    const kept = <T extends { address: string }>(xs: T[] | undefined) =>
+      (xs ?? []).filter((x) => !this.dynRemove.has(x.address));
     const skills = [
-      ...(base?.dynamicSkills ?? []),
+      ...kept(base?.dynamicSkills),
       ...this.pickedStubs().map((x) => ({
         id: x.name,
         address: x.address,
@@ -1124,7 +1194,7 @@ export class Wizard {
       })),
     ];
     const refs = [
-      ...(base?.dynamicReferences ?? []),
+      ...kept(base?.dynamicReferences),
       ...(this.listing?.references ?? [])
         .filter((x) => this.dynRefPicks.includes(x.address))
         .map((x) => ({ address: x.address, title: x.label })),
@@ -1423,7 +1493,7 @@ export class Wizard {
     const actions = this.verifyActions();
     if (actions.length > 0) v.push(raw(""), raw("작업:"));
     if (this.canAdd()) {
-      v.push(raw("추가 작업은 기존 내용을 바꾸지 않고 더하기만 합니다."));
+      v.push(raw("추가 작업은 기존 내용을 바꾸지 않고 더하기만 합니다(동적 콘텐츠 제거는 예외)."));
       v.push(this.row(0, "[스킬 추가] 로컬 폴더·위키·공개 스킬·동적 콘텐츠"));
       v.push(this.row(1, "[훅 추가] 참고 항목 기록과 안내"));
       if (this.guidanceStale()) {
@@ -1576,7 +1646,7 @@ export class Wizard {
       this.row(SK_HOOKS, `[훅 추가] 참고 항목 선택 (${this.hooks.length}개 선택)`),
       this.row(
         SK_DYNAMIC,
-        `[동적 콘텐츠] 콘텐츠 서비스 스킬·참조 문서 (스킬 ${this.dynSkillPicks.size}개·문서 ${this.dynRefPicks.length}개 선택)`,
+        `[동적 콘텐츠] 콘텐츠 서비스 스킬·참조 문서 (스킬 ${this.dynSkillPicks.size}개·문서 ${this.dynRefPicks.length}개 선택${this.dynRemove.size > 0 ? `, ${this.dynRemove.size}개 제거` : ""})`,
       ),
     ];
     if (this.wiki && !this.storedToken.ok) {
@@ -1639,6 +1709,7 @@ export class Wizard {
         for (const [label, list] of [
           ["생성", report.created],
           ["갱신", report.updated],
+          ["삭제", report.deleted],
           ["변경 없음", report.unchanged],
           ["보존", report.preserved],
         ] as const) {
@@ -1686,30 +1757,35 @@ export class Wizard {
     if (!this.storedServiceToken.ok)
       v.push(raw(`  토큰 파일 오류: ${this.storedServiceToken.error}`));
     const l = this.listing;
-    if (l) {
-      v.push(raw(""), { text: `상태: ${statusText(l.status)}`, bold: true });
-      if (l.skills.length > 0) v.push(raw(""), { text: "동적 스킬 (스텁만 배치)", bold: true });
-      l.skills.forEach((x, i) => {
-        v.push(
-          this.row(DY_FIXED_ROWS + i, `[${this.dynState(x)}] ${x.name || x.label}  ${x.address}`),
-        );
-        if (x.description) v.push(raw(`      ${x.description}`));
-        if (x.blocked) v.push(raw(`      ${x.blocked}`));
-      });
-      if (l.references.length > 0) {
-        v.push(raw(""), { text: "동적 참조 문서 (지침에 주소만 기록)", bold: true });
-      }
-      l.references.forEach((x, i) => {
-        const at = DY_FIXED_ROWS + l.skills.length + i;
-        v.push(this.row(at, `[${this.dynState(x)}] ${x.label}  ${x.address}`));
-      });
+    if (l) v.push(raw(""), { text: `상태: ${statusText(l.status)}`, bold: true });
+    const skills = this.dynSkills();
+    const refs = this.dynRefs();
+    if (skills.length > 0) v.push(raw(""), { text: "동적 스킬 (스텁만 배치)", bold: true });
+    skills.forEach((x, i) => {
+      v.push(
+        this.row(DY_FIXED_ROWS + i, `[${this.dynState(x)}] ${x.name || x.label}  ${x.address}`),
+      );
+      if (x.description) v.push(raw(`      ${x.description}`));
+      if (x.blocked) v.push(raw(`      ${x.blocked}`));
+    });
+    if (refs.length > 0) {
+      v.push(raw(""), { text: "동적 참조 문서 (지침에 주소만 기록)", bold: true });
     }
+    refs.forEach((x, i) => {
+      const at = DY_FIXED_ROWS + skills.length + i;
+      v.push(this.row(at, `[${this.dynState(x)}] ${x.label}  ${x.address}`));
+    });
     v.push(raw(""));
     v.push(
       raw("본문은 저장하지 않습니다. 에이전트가 쓸 때마다 서비스에서 최신 리비전을 읽습니다."),
     );
     v.push(raw("스킬은 Space로 선택(Git 추적) → 선택(Git 추적 안 함) → 해제 순서로 바뀝니다."));
     v.push(raw("목록을 다시 불러오면 이번 선택은 지워집니다. 이미 배치한 항목은 바꾸지 않습니다."));
+    v.push(
+      raw(
+        "배치됨·기록됨 항목은 Space로 제거를 선택합니다(연결 없이도 가능). 수정된 스텁은 제거하지 않습니다.",
+      ),
+    );
     v.push(
       raw(
         "에이전트 MCP 설정 등록은 하지 않습니다. 필요하면 `<URL>/mcp`(Streamable HTTP, Bearer 토큰)를 에이전트 설정에 직접 등록하세요.",

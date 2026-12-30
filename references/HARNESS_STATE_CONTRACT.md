@@ -137,7 +137,7 @@ A local directory outside the project cannot be stored here, because shared file
 
 - **`last_success`**: written only after every planned write succeeded. Its `id` also names the backup directory. `at` is an RFC 3339 timestamp in UTC (`…Z`), and `id` is the same instant as `YYYYMMDD-HHMMSS`, with `-2`, `-3`, … appended if that backup directory already exists.
 - **`managed`**: records ownership. An entry without `block` means the tool owns the whole file. An entry with `block` means the tool owns only that managed block, and the rest of the file belongs to the user. A path is never owned both ways. `hash` is the baseline of the owned content. Create-only files, such as an empty `instructions/completed.log` or a `.gitkeep`, are never owned or recorded. An entry with `key` (instead of `block`) means the tool owns only that entry of a JSON file, for example `mcpServers.agent-harness` in `.mcp.json`. `hash` then covers that entry's canonical JSON.
-- **`deployments`**: agent-specific skill placements. A `copy` deployment must have a hash; a `reference` deployment has none. A `dynamic` deployment is a dynamic skill stub (Stage 2 spec §7) and has a hash. Targets are unique.
+- **`deployments`**: agent-specific skill placements. A `copy` deployment must have a hash; a `reference` deployment has none. A dynamic skill stub (Stage 2 spec §7) is recorded as a `copy` deployment whose `skill` is the `dynamic_skills` ID. Targets are unique.
 - **`adapters`**: the adapter contract version this tool implemented for each agent.
 
 ## Managed block markers

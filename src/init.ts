@@ -137,6 +137,7 @@ export async function prepare(
   desired.push(...placed.desired);
   const dynamic = planStubs(root, config, lock, loaded.state, stubs, agents);
   desired.push(...dynamic.desired);
+  desired.push(...removedStubs(loaded, config));
   placed.deployments.push(...dynamic.deployments);
   const copies = [
     ...placement.ignorePaths(config, lock, agents),
@@ -210,6 +211,20 @@ function planStubs(
     }
   }
   return out;
+}
+
+/**
+ * Stubs of dynamic skills dropped from `harness.toml` (instruction 0031):
+ * each recorded stub is deleted only while it still has its recorded hash.
+ */
+function removedStubs(loaded: Loaded, config: HarnessConfig): apply.Desired[] {
+  const keep = new Set((config.dynamicSkills ?? []).map((d) => d.id));
+  const gone = new Set(
+    (loaded.config?.dynamicSkills ?? []).filter((d) => !keep.has(d.id)).map((d) => d.id),
+  );
+  return loaded.state.deployments.flatMap((d) =>
+    gone.has(d.skill) && d.hash !== undefined ? [apply.removeItem(d.target, d.hash)] : [],
+  );
 }
 
 /** Stub directories of untracked dynamic skills, for the `.gitignore` block. */

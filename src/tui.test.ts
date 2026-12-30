@@ -942,6 +942,136 @@ test("dynamic stubs never overwrite a skill directory the tool did not create", 
   }
 });
 
+/** First apply: team-release tracked, private-ops untracked, the reference recorded. */
+async function placeDynamic(p: ReturnType<typeof project>, url: string) {
+  const w = await p.wizard();
+  await press(w, "enter", 2);
+  await listDynamic(w, url);
+  w.focus = DY_FIXED_ROWS;
+  await typed(w, " ");
+  w.focus = DY_FIXED_ROWS + 1;
+  await typed(w, "  ");
+  w.focus = DY_FIXED_ROWS + 3;
+  await typed(w, " ");
+  await press(w, "esc");
+  w.focus = SK_KIND;
+  await press(w, "enter");
+  await press(w, "enter");
+  assert.equal(w.step, "done", screen(w));
+}
+
+/** Initialized project: [스킬 추가] → [동적 콘텐츠], without listing. */
+async function openDynamic(p: ReturnType<typeof project>) {
+  const w = await p.wizard();
+  assert.equal(w.step, "verify");
+  await press(w, "enter");
+  w.focus = SK_DYNAMIC;
+  await press(w, "enter");
+  assert.equal(w.step, "dynamic");
+  return w;
+}
+
+test("recorded dynamic items are removed without a connection; user files stay", async () => {
+  const fake = await fakeService();
+  using p = project();
+  try {
+    await placeDynamic(p, fake.url);
+  } finally {
+    await fake.close();
+  }
+  fs.writeFileSync(p.abs(".claude/skills/private-ops/notes.md"), "mine\n");
+
+  const w = await openDynamic(p);
+  assert.match(screen(w), /\[배치됨\] team-release/);
+  assert.match(screen(w), /\[배치됨\] private-ops/);
+  assert.match(screen(w), /\[기록됨\] deploy runbook/);
+  w.focus = DY_FIXED_ROWS + 1; // private-ops
+  await typed(w, " ");
+  w.focus = DY_FIXED_ROWS + 2; // deploy runbook
+  await typed(w, " ");
+  assert.match(screen(w), /\[제거 선택\] private-ops/);
+  assert.match(screen(w), /\[제거 선택\] deploy runbook/);
+  await press(w, "esc");
+  w.focus = SK_KIND;
+  await press(w, "enter");
+  assert.equal(w.step, "preview");
+  assert.match(screen(w), /delete\s+\.claude\/skills\/private-ops\/SKILL\.md/);
+  await press(w, "enter");
+  assert.equal(w.step, "done", screen(w));
+
+  assert.ok(!fs.existsSync(p.abs(".claude/skills/private-ops/SKILL.md")));
+  assert.equal(p.read(".claude/skills/private-ops/notes.md"), "mine\n", "user file kept");
+  assert.ok(fs.existsSync(p.abs(".claude/skills/team-release/SKILL.md")));
+  const toml = p.read("harness.toml");
+  assert.doesNotMatch(toml, /private-ops|deploy runbook/);
+  assert.match(toml, /id = "team-release"/);
+  assert.match(toml, /\[service\]/, "the service setting stays");
+  assert.doesNotMatch(p.read(".gitignore"), /private-ops/);
+  assert.doesNotMatch(p.read("CLAUDE.md"), /deploy runbook/);
+  assert.match(p.read("CLAUDE.md"), /### Content service/);
+  assert.doesNotMatch(p.read(".harness/state.json"), /private-ops/);
+
+  // Removing a stub whose directory holds nothing else drops the directory.
+  const w2 = await openDynamic(p);
+  w2.focus = DY_FIXED_ROWS; // team-release
+  await typed(w2, " ");
+  await press(w2, "esc");
+  w2.focus = SK_KIND;
+  await press(w2, "enter");
+  await press(w2, "enter");
+  assert.equal(w2.step, "done", screen(w2));
+  assert.ok(!fs.existsSync(p.abs(".claude/skills/team-release")));
+  assert.doesNotMatch(p.read("harness.toml"), /dynamic_skills/);
+
+  const again = await p.wizard();
+  assert.ok(again.prepared?.ok && !hasWrites(again.prepared.value.plan), screen(again));
+});
+
+test("modified stubs are not removed; missing stubs and service deletions are shown", async () => {
+  const fake = await fakeService();
+  using p = project();
+  try {
+    await placeDynamic(p, fake.url);
+    fs.appendFileSync(p.abs(".claude/skills/team-release/SKILL.md"), "edited\n");
+    fs.rmSync(p.abs(".claude/skills/private-ops"), { recursive: true });
+    fake.hidden.add(ITEMS[3]?.id ?? "");
+
+    const w = await openDynamic(p);
+    await listDynamic2(w);
+    assert.match(screen(w), /\[수정됨\] team-release/);
+    assert.match(screen(w), /\[배치됨·스텁 없음\] private-ops/);
+    assert.match(screen(w), /\[기록됨·서비스에 없음\] deploy runbook/);
+    const rows = w.dynItems().map((x) => x.label);
+    w.focus = DY_FIXED_ROWS + rows.indexOf("team-release");
+    await typed(w, " ");
+    assert.match(w.message ?? "", /수정되어 제거하지 않습니다/);
+    assert.match(screen(w), /\[수정됨\] team-release/);
+    w.focus = DY_FIXED_ROWS + rows.indexOf("private-ops");
+    await typed(w, " ");
+    await press(w, "esc");
+    w.focus = SK_KIND;
+    await press(w, "enter");
+    assert.doesNotMatch(screen(w), /CONFLICT/, screen(w));
+    await press(w, "enter");
+    assert.equal(w.step, "done", screen(w));
+    assert.doesNotMatch(p.read("harness.toml"), /private-ops/);
+    assert.doesNotMatch(p.read(".harness/state.json"), /private-ops/);
+    assert.match(p.read(".claude/skills/team-release/SKILL.md"), /edited/);
+    assert.match(p.read("harness.toml"), /deploy runbook/, "never removed automatically");
+  } finally {
+    await fake.close();
+  }
+
+  /** Lists with the stored token on the open dynamic screen. */
+  async function listDynamic2(w: Wizard) {
+    w.env = {};
+    w.serviceUrl = fake.url;
+    w.focus = DY_LIST;
+    await press(w, "enter");
+    assert.match(screen(w), /연결됨/);
+  }
+});
+
 test("connection problems are shown and nothing is listed", async () => {
   const fake = await fakeService("0.2.0");
   using p = project();

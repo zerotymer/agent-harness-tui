@@ -14,6 +14,7 @@ import {
   formatUtc,
   plan,
   preview,
+  removeItem,
   sha256,
 } from "./apply.js";
 import { defaultState, HARNESS_STATE, type HarnessState, load, STATE_FILE } from "./contract.js";
@@ -183,6 +184,41 @@ test("block ownership rules", () => {
   assert.equal(classify(owned, block("edited"), userFile).kind, "conflict");
   const removed = classify(owned, block(), userFile);
   assert.ok(removed.kind === "conflict" && removed.reason.includes("removed"));
+});
+
+test("remove deletes only an unmodified owned file and undoes it on failure", () => {
+  const p = project();
+  const root = p.root();
+  const state = defaultState();
+  const stub = rel(".claude/skills/x/SKILL.md");
+  run(p, state, [fileItem(stub, "stub\n")]);
+  state.deployments.push({
+    skill: "x",
+    agent: "claude-code",
+    placement: "copy",
+    target: stub,
+    hash: sha256("stub\n"),
+  });
+  const gone = [removeItem(stub, sha256("stub\n"))];
+
+  p.write(stub.toString(), "edited\n");
+  assert.equal(plan(root, state, [], gone).items[0]?.action.kind, "conflict");
+  p.write(stub.toString(), "stub\n");
+
+  // A failure at the state write restores the file and its directory.
+  const failed = apply(root, plan(root, state, [], gone), state, 1);
+  assert.ok(failed.failed);
+  assert.equal(p.read(stub.toString()), "stub\n");
+  assert.equal(state.deployments.length, 1, "nothing recorded");
+
+  const report = apply(root, plan(root, state, [], gone), state);
+  assert.deepEqual(report.deleted, [stub.toString()]);
+  assert.ok(!p.exists(".claude/skills/x"), "the empty directory is dropped");
+  assert.ok(p.exists(".claude/skills"));
+  assert.equal(state.deployments.length, 0);
+  assert.ok(!state.managed.some((m) => m.path.equals(stub)));
+  // Already gone: nothing to delete, nothing left to record.
+  assert.equal(plan(root, state, [], gone).items[0]?.action.kind, "unchanged");
 });
 
 test("stale lock blocks apply", () => {
